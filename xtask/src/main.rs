@@ -1,0 +1,93 @@
+//! `cargo xtask pkg`: build everything into build/. `cargo xtask guest`: only the Android sample.
+//! Needs OO_PS4_TOOLCHAIN, LLVM 18+ and Python 3 on PATH, and the two Rust targets in README.md.
+use std::{env, fs, path::{Path, PathBuf}, process::Command};
+
+type R<T = ()> = Result<T, String>;
+
+fn run(c: &mut Command) -> R {
+    let name = format!("{c:?}");
+    match c.status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("{s}: {name}")),
+        Err(e) => Err(format!("{e}: {name}")),
+    }
+}
+/// LLVM tools are plain on Windows and may carry a version suffix on Debian and Ubuntu.
+fn llvm(tool: &str) -> String {
+    [tool.to_string(), format!("{tool}-19"), format!("{tool}-18")].into_iter()
+        .find(|t| Command::new(t).arg("--version").output().is_ok()).unwrap_or(tool.into())
+}
+fn python() -> &'static str { if cfg!(windows) { "python" } else { "python3" } }
+
+struct Dirs { root: PathBuf, build: PathBuf, gen: PathBuf }
+
+fn guest(d: &Dirs) -> R {
+    // Stand-ins for the NDK's link-time libraries: only the names matter, the code is never used.
+    let stubs = d.build.join("ndk-stubs");
+    fs::create_dir_all(&stubs).map_err(|e| e.to_string())?;
+    let src = fs::read_to_string(d.root.join("guest/stubs/symbols.txt")).map_err(|e| e.to_string())?;
+    for line in src.lines().filter(|l| !l.starts_with('#')) {
+        let Some((lib, names)) = line.split_once(':') else { continue };
+        let c = stubs.join(format!("{lib}.c"));
+        fs::write(&c, names.split_whitespace().map(|n| format!("void {n}(void) {{}}\n")).collect::<String>()).map_err(|e| e.to_string())?;
+        run(Command::new(llvm("clang")).args(["--target=x86_64-linux-android26", "-w", "-shared", "-nostdlib", "-fuse-ld=lld", "-fno-builtin"])
+            .arg(format!("-Wl,-soname,lib{lib}.so")).arg("-o").arg(stubs.join(format!("lib{lib}.so"))).arg(&c))?;
+    }
+    let flags = ["-Clinker-flavor=ld.lld".to_string(), format!("-Clinker={}", llvm("ld.lld")), format!("-Lnative={}", stubs.display()),
+        "-Clink-arg=-zmax-page-size=16384".into(), "-Clink-arg=-zseparate-loadable-segments".into(), "-Cdefault-linker-libraries=no".into()];
+    run(Command::new("cargo").current_dir(&d.root).args(["build", "--release", "-p", "hello-android", "--target", "x86_64-linux-android"])
+        .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f")))?;
+    fs::copy(d.root.join("target/x86_64-linux-android/release/libhello_android.so"), d.gen.join("libhello_android.so")).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn pkg(d: &Dirs, selftest: bool) -> R {
+    let tc = PathBuf::from(env::var("OO_PS4_TOOLCHAIN").map_err(|_| "set OO_PS4_TOOLCHAIN to the OpenOrbis PS4Toolchain folder")?);
+    let gl = d.root.join("third_party/ps4gl_gnm");
+    guest(d)?;
+    for s in ["cube.vert", "cube.frag", "hud.vert", "hud.frag"] {
+        run(Command::new(python()).arg(gl.join("tools/shadersbC.py")).arg(d.root.join("crates/app/shaders").join(s)).arg("-o").arg(d.gen.join(format!("{s}.sb"))))?;
+    }
+    let features: &[&str] = if selftest { &["--features", "no-gpu-selftest"] } else { &[] };
+    run(Command::new("cargo").current_dir(&d.root).args(["build", "--release", "-p", "rostation-app", "--target", "x86_64-unknown-freebsd"]).args(features)
+        .env("ROSTATION_GEN", &d.gen).env("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-cpu=btver2\x1f-Crelocation-model=pic"))?;
+
+    let mut objs = vec![];
+    for (src, cxx) in [("ps4gl.cpp", true), ("ps4gl_heap.c", false)] {
+        let o = d.build.join(format!("{src}.o"));
+        let mut c = Command::new(llvm(if cxx { "clang++" } else { "clang" }));
+        c.args(["--target=x86_64-pc-freebsd12-elf", "-march=btver2", "-fPIC", "-funwind-tables", "-O2", "-w", "-D_GNU_SOURCE", "-isysroot"]).arg(&tc);
+        if cxx { c.arg("-std=c++17").arg("-isystem").arg(tc.join("include/c++/v1")); }
+        c.arg("-isystem").arg(tc.join("include")).arg("-I").arg(gl.join("include")).arg("-I").arg(gl.join("src"));
+        run(c.arg("-c").arg(gl.join("src").join(src)).arg("-o").arg(&o))?;
+        objs.push(o);
+    }
+    let elf = d.build.join(if selftest { "selftest.elf" } else { "rostation.elf" });
+    run(Command::new(llvm("ld.lld")).args(["-m", "elf_x86_64", "-pie", "--gc-sections", "--eh-frame-hdr", "--script"]).arg(tc.join("link.x"))
+        .arg("-o").arg(&elf).arg(format!("-L{}", tc.join("lib").display())).args(&objs)
+        .arg(d.root.join("target/x86_64-unknown-freebsd/release/librostation_app.a"))
+        .args(["-lc", "-lkernel", "-lc++", "-lSceVideoOut", "-lSceGnmDriver", "-lSceSystemService", "-lSceUserService", "-lScePad"])
+        .arg(tc.join("lib/crt1.o")))?;
+    if selftest {
+        let (fself, out) = (tc.join("bin").join(if cfg!(windows) { "windows/create-fself.exe" } else { "linux/create-fself" }), d.build.join("selftest"));
+        fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        return run(Command::new(fself).arg(format!("-in={}", elf.display())).arg(format!("-out={}", out.join("app.oelf").display()))
+            .arg(format!("-eboot={}", out.join("eboot.bin").display())).args(["--paid", "0x3800000000000011"]));
+    }
+    run(Command::new(python()).arg(gl.join("tools/mkpkg.py")).arg(&elf).args(["--title", "RoStation Probe", "--title-id", "RSTN00001", "--label", "ROSTATIONPROBE00"])
+        .arg("-o").arg(d.build.join("pkg")).env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1"))
+}
+
+fn main() -> R {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    let build = root.join("build");
+    let d = Dirs { gen: build.join("gen"), build, root };
+    fs::create_dir_all(&d.gen).map_err(|e| e.to_string())?;
+    match env::args().nth(1).as_deref() {
+        Some("guest") => guest(&d),
+        Some("pkg") => pkg(&d, false),
+        // eboot.bin for shadPS4, without graphics
+        Some("selftest") => pkg(&d, true),
+        _ => Err("usage: cargo xtask guest | pkg | selftest".into()),
+    }
+}

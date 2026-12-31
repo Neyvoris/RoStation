@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/android-loader", "crates/android-runtime", "crates/app", "crates/compat", "guest/hello-android", "xtask"]
+default-members = ["crates/android-loader", "crates/android-runtime", "crates/compat", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# The console app and the Android guest are no_std: they need panic=abort.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

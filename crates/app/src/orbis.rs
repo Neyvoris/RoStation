@@ -1,0 +1,123 @@
+//! Thin bindings to the PS4 system libraries, as declared by the OpenOrbis headers.
+use alloc::{ffi::CString, format, string::String};
+use core::{ffi::{c_char, c_int, c_void}, ptr};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PadData {
+    pub buttons: u32, pub left: [u8; 2], pub right: [u8; 2], pub l2: u8, pub r2: u8, _pad: u16,
+    _motion: [f32; 10], _touch: [u8; 24], pub connected: u8, pub timestamp: u64, _rest: [u8; 32],
+}
+const _: () = assert!(core::mem::size_of::<PadData>() == 120);
+
+#[repr(C)]
+struct SwVersion { size: usize, text: [u8; 0x1c], version: u32 }
+
+extern "C" {
+    fn sceKernelGetSystemSwVersion(v: *mut SwVersion) -> i32;
+    fn sceKernelIsNeoMode() -> i32;
+    fn sceKernelGetDirectMemorySize() -> usize;
+    fn sceKernelAvailableFlexibleMemorySize(out: *mut usize) -> i32;
+    fn sceKernelGetProcessTime() -> u64;
+    fn sceKernelUsleep(us: u32) -> i32;
+    fn sceKernelMmap(a: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64, out: *mut *mut c_void) -> i32;
+    fn sceKernelMprotect(a: *const c_void, len: usize, prot: i32) -> i32;
+    fn sceKernelDebugOutText(ch: i32, text: *const c_char, ...) -> i32;
+    fn sceUserServiceInitialize(p: *const c_void) -> i32;
+    fn sceUserServiceGetInitialUser(u: *mut i32) -> i32;
+    fn scePadInit() -> i32;
+    fn scePadOpen(user: i32, ty: i32, index: i32, p: *const c_void) -> i32;
+    fn scePadReadState(h: i32, d: *mut PadData) -> i32;
+    fn mkdir(p: *const c_char, mode: u32) -> c_int;
+    fn fopen(p: *const c_char, m: *const c_char) -> *mut c_void;
+    fn fwrite(p: *const u8, s: usize, n: usize, f: *mut c_void) -> usize;
+    fn fclose(f: *mut c_void) -> c_int;
+    fn malloc(n: usize) -> *mut u8;
+    fn free(p: *mut u8);
+    fn posix_memalign(out: *mut *mut u8, align: usize, n: usize) -> c_int;
+}
+
+pub struct Alloc;
+unsafe impl core::alloc::GlobalAlloc for Alloc {
+    unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
+        if l.align() <= 16 { return malloc(l.size()) }
+        let mut p = ptr::null_mut();
+        if posix_memalign(&mut p, l.align(), l.size()) == 0 { p } else { ptr::null_mut() }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, _l: core::alloc::Layout) { free(p) }
+}
+
+const LOG: &core::ffi::CStr = c"/data/rostation/log.txt";
+
+pub fn log_start() { unsafe { mkdir(c"/data/rostation".as_ptr(), 0o777); append(c"w", b""); } }
+
+unsafe fn append(mode: &core::ffi::CStr, b: &[u8]) {
+    let f = fopen(LOG.as_ptr(), mode.as_ptr());
+    if !f.is_null() { fwrite(b.as_ptr(), 1, b.len(), f); fclose(f); }
+}
+
+/// The file is closed after every line, so the last line survives a crash.
+pub fn log(s: &str) {
+    let line = format!("{:>10} ms  {s}\n", now_us() / 1000);
+    unsafe {
+        append(c"a", line.as_bytes());
+        if let Ok(c) = CString::new(line) { sceKernelDebugOutText(0, c"%s".as_ptr(), c.as_ptr()); }
+    }
+}
+
+pub fn now_us() -> u64 { unsafe { sceKernelGetProcessTime() } }
+pub fn sleep_us(us: u32) { unsafe { sceKernelUsleep(us); } }
+pub fn is_pro() -> bool { unsafe { sceKernelIsNeoMode() == 1 } }
+pub fn direct_memory() -> usize { unsafe { sceKernelGetDirectMemorySize() } }
+pub fn flexible_memory() -> Result<usize, i32> {
+    let mut n = 0;
+    let r = unsafe { sceKernelAvailableFlexibleMemorySize(&mut n) };
+    if r < 0 { Err(r) } else { Ok(n) }
+}
+pub fn firmware() -> String {
+    let mut v = SwVersion { size: core::mem::size_of::<SwVersion>(), text: [0; 0x1c], version: 0 };
+    let r = unsafe { sceKernelGetSystemSwVersion(&mut v) };
+    if r < 0 { return format!("error {r:#x}") }
+    // 0x12008001 means 12.00; the low digits are a build number.
+    format!("{:x}.{:02x}", v.version >> 24, v.version >> 16 & 0xff)
+}
+
+pub struct Controller(i32);
+impl Controller {
+    pub fn open() -> Result<Self, (&'static str, i32)> {
+        unsafe {
+            let prio = 700u32; // default user priority; "already initialised" is not an error here
+            sceUserServiceInitialize(&prio as *const u32 as _);
+            let mut user = 0;
+            let r = sceUserServiceGetInitialUser(&mut user);
+            if r < 0 { return Err(("sceUserServiceGetInitialUser", r)) }
+            let r = scePadInit();
+            if r < 0 { return Err(("scePadInit", r)) }
+            let h = scePadOpen(user, 0, 0, ptr::null());
+            if h < 0 { Err(("scePadOpen", h)) } else { Ok(Controller(h)) }
+        }
+    }
+    /// `None` when the controller is off or the system menu has the input.
+    pub fn read(&self) -> Option<PadData> {
+        let mut d: PadData = unsafe { core::mem::zeroed() };
+        let r = unsafe { scePadReadState(self.0, &mut d) };
+        (r >= 0 && d.connected != 0 && d.buttons & 0x8000_0000 == 0).then_some(d)
+    }
+}
+
+const RW: i32 = 3;
+/// Ordinary (flexible) memory through the documented kernel calls. No privileges are raised.
+pub struct Mem;
+impl android_loader::Memory for Mem {
+    fn map(&mut self, len: usize) -> Result<*mut u8, i32> {
+        let mut p = ptr::null_mut();
+        // MAP_PRIVATE | MAP_ANON
+        let r = unsafe { sceKernelMmap(ptr::null_mut(), len, RW, 0x1002, -1, 0, &mut p) };
+        if r < 0 { Err(r) } else { Ok(p.cast()) }
+    }
+    unsafe fn protect(&mut self, p: *mut u8, len: usize, prot: android_loader::Prot) -> Result<(), i32> {
+        use android_loader::Prot::*;
+        let r = sceKernelMprotect(p.cast(), len, match prot { R => 1, RW => 3, RX => 5, RWX => 7 });
+        if r < 0 { Err(r) } else { Ok(()) }
+    }
+}

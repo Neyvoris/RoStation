@@ -1,0 +1,13 @@
+[package]
+name = "compat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+android-loader = { path = "../android-loader" }
+android-runtime = { path = "../android-runtime" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

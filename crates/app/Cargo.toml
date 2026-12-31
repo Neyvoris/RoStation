@@ -1,0 +1,19 @@
+[package]
+name = "rostation-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+android-loader = { path = "../android-loader" }
+android-runtime = { path = "../android-runtime" }
+font8x8 = { version = "0.3.1", default-features = false, features = ["unicode"] }
+
+[features]
+# Emulator check without graphics, see `selftest` in src/lib.rs. Used by `cargo xtask selftest`.
+no-gpu-selftest = []

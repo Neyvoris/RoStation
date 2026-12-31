@@ -1,0 +1,6 @@
+# library: symbols the sample links against
+log: __android_log_write
+c: pthread_create pthread_join memcpy memset memmove memcmp
+android: ANativeWindow_getWidth ANativeWindow_getHeight ALooper_prepare ALooper_pollOnce AInputQueue_attachLooper AInputQueue_detachLooper AInputQueue_getEvent AInputQueue_preDispatchEvent AInputQueue_finishEvent AInputEvent_getType AKeyEvent_getAction AKeyEvent_getKeyCode AMotionEvent_getAxisValue
+EGL: eglGetDisplay eglInitialize eglChooseConfig eglCreateWindowSurface eglCreateContext eglMakeCurrent eglSwapBuffers
+GLESv2: glClear glClearColor glEnable glDisable glScissor

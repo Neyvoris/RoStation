@@ -1,0 +1,257 @@
+//! RoStation probe: the first program that runs on the console.
+//!
+//! It shows a GPU-rendered scene, reads the DualShock 4 and, on request, checks whether an
+//! ordinary homebrew process may execute an Android library. It does not run Roblox.
+#![no_std]
+extern crate alloc;
+mod gl;
+mod orbis;
+use alloc::{ffi::CString, format, string::String, vec::Vec};
+use android_loader::{Image, Memory, Prot};
+use android_runtime::{input::*, Activity, Platform};
+use core::{ffi::c_void, fmt::Write};
+use font8x8::UnicodeFonts;
+use orbis::log;
+
+#[global_allocator]
+static ALLOC: orbis::Alloc = orbis::Alloc;
+
+#[panic_handler]
+fn panic(i: &core::panic::PanicInfo) -> ! {
+    log(&format!("PANIC {i}"));
+    loop { orbis::sleep_us(1_000_000) }
+}
+
+/// The prebuilt `core` refers to this name. Panics abort here, so nothing ever unwinds into it.
+#[no_mangle]
+extern "C" fn rust_eh_personality() -> ! { panic!("unwinding is not supported") }
+
+static GUEST: &[u8] = include_bytes!(concat!(env!("ROSTATION_GEN"), "/libhello_android.so"));
+
+fn cpu_features() -> String {
+    use core::arch::x86_64::__cpuid;
+    let (f1, f7) = (__cpuid(1), core::arch::x86_64::__cpuid_count(7, 0));
+    let mut s = String::new();
+    for (name, on) in [("sse4.1", f1.ecx >> 19 & 1), ("sse4.2", f1.ecx >> 20 & 1), ("popcnt", f1.ecx >> 23 & 1),
+        ("avx", f1.ecx >> 28 & 1), ("f16c", f1.ecx >> 29 & 1), ("bmi1", f7.ebx >> 3 & 1), ("avx2", f7.ebx >> 5 & 1)] {
+        let _ = write!(s, "{name}={on} ");
+    }
+    s
+}
+
+/// Can this process run code that was not part of its executable? The whole Android layer
+/// depends on the answer, so each step is logged before it is tried.
+fn exec_test() -> Result<(), String> {
+    let mut m = orbis::Mem;
+    let p = m.map(0x4000).map_err(|e| format!("mmap {e:#x}"))?;
+    unsafe {
+        p.copy_from_nonoverlapping([0xB8, 0x2A, 0, 0, 0, 0xC3].as_ptr(), 6); // mov eax, 42; ret
+        log("exec test: mprotect(R+X)");
+        m.protect(p, 0x4000, Prot::RX).map_err(|e| format!("mprotect R+X {e:#x}"))?;
+        log("exec test: calling the page (if this is the last line, execution was refused)");
+        let r = core::mem::transmute::<*mut u8, extern "C" fn() -> i32>(p)();
+        if r == 42 { Ok(()) } else { Err(format!("returned {r}")) }
+    }
+}
+
+extern "C" {
+    fn pthread_create(t: *mut usize, a: *const u8, f: extern "C" fn(*mut u8) -> *mut u8, d: *mut u8) -> i32;
+    fn pthread_join(t: usize, r: *mut *mut u8) -> i32;
+    fn memcpy(d: *mut c_void, s: *const c_void, n: usize) -> *mut c_void;
+    fn memset(d: *mut c_void, c: i32, n: usize) -> *mut c_void;
+    fn memmove(d: *mut c_void, s: *const c_void, n: usize) -> *mut c_void;
+}
+
+/// The libc names the sample needs, plus GLES 2 calls that PS4GL really implements.
+/// Run-time GLSL is missing here on purpose: PS4GL's glShaderSource does nothing.
+fn symbol(name: &str) -> Option<usize> {
+    const GL: &[&str] = &["glClear", "glClearColor", "glEnable", "glDisable", "glScissor", "glViewport", "glGetError"];
+    match name {
+        "pthread_create" => Some(pthread_create as *const () as usize),
+        "pthread_join" => Some(pthread_join as *const () as usize),
+        "memcpy" => Some(memcpy as *const () as usize),
+        "memset" => Some(memset as *const () as usize),
+        "memmove" => Some(memmove as *const () as usize),
+        _ if GL.contains(&name) => {
+            let p = unsafe { gl::ps4glGetProcAddress(CString::new(name).ok()?.as_ptr()) } as usize;
+            (p != 0).then_some(p)
+        }
+        _ => None,
+    }
+}
+
+fn start_guest() -> Result<Activity, String> {
+    let img = Image::parse(GUEST).map_err(|e| format!("{e:?}"))?;
+    let lib = unsafe { img.load(&mut orbis::Mem, &|n| android_runtime::resolve(n)) }.map_err(|e| format!("{e:?}"))?;
+    let entry = lib.symbol("ANativeActivity_onCreate").ok_or("no ANativeActivity_onCreate")?;
+    log(&format!("Android library mapped at {:p}, {} KiB", lib.base, lib.span / 1024));
+    unsafe { lib.init(); Ok(Activity::start(entry, c"/data/rostation")) }
+}
+
+#[derive(Default)]
+struct Frames { count: u32, sum: u64, worst: u64, slow: u32, last: u64, cpu: u64 }
+impl Frames {
+    fn tick(&mut self, now: u64, cpu: u64) {
+        if self.last != 0 {
+            let d = now - self.last;
+            self.count += 1; self.sum += d; self.worst = self.worst.max(d); self.cpu += cpu;
+            if d > 17_500 { self.slow += 1 }
+        }
+        self.last = now;
+    }
+    fn report(&mut self) -> String {
+        let n = self.count.max(1) as u64;
+        let s = format!("fps {:.1}  worst {:.1} ms  late {}/{}  cpu {:.2} ms", 1e6 * n as f32 / self.sum.max(1) as f32,
+            self.worst as f32 / 1000.0, self.slow, self.count, self.cpu as f32 / n as f32 / 1000.0);
+        *self = Frames { last: self.last, ..Default::default() };
+        s
+    }
+}
+
+fn render_text(px: &mut [u32], lines: &[String]) {
+    px.fill(0xA000_0000);
+    for (row, l) in lines.iter().take(gl::HUD_H / 10).enumerate() {
+        for (col, c) in l.chars().take(gl::HUD_W / 8 - 1).enumerate() {
+            let Some(g) = font8x8::BASIC_FONTS.get(c) else { continue };
+            for (y, bits) in g.iter().enumerate() {
+                for x in 0..8 { if bits >> x & 1 == 1 { px[(row * 10 + y + 4) * gl::HUD_W + col * 8 + x + 4] = 0xFFFF_FFFF } }
+            }
+        }
+    }
+}
+
+fn pad_of(d: &orbis::PadData) -> Pad { Pad { buttons: d.buttons, left: d.left, right: d.right, l2: d.l2, r2: d.r2 } }
+
+/// Emulator check of everything except graphics: shadPS4 cannot run PS4GL's shaders. OpenGL
+/// calls are only counted here. Never part of the package.
+#[cfg(feature = "no-gpu-selftest")]
+fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
+    use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::*};
+    static FRAMES: AtomicU32 = AtomicU32::new(0);
+    static X: AtomicI32 = AtomicI32::new(0);
+    extern "C" fn color(_: f32, _: f32, _: f32, _: f32) {}
+    extern "C" fn one(_: u32) {}
+    extern "C" fn scissor(x: i32, _: i32, _: i32, _: i32) { X.store(x, SeqCst) }
+    android_runtime::install(Platform {
+        log, sleep_us: orbis::sleep_us, width: 1920, height: 1080,
+        swap: || { FRAMES.fetch_add(1, SeqCst); orbis::sleep_us(5000) },
+        symbol: |n| match n {
+            "glClearColor" => Some(color as *const () as usize),
+            "glClear" | "glEnable" | "glDisable" => Some(one as *const () as usize),
+            "glScissor" => Some(scissor as *const () as usize),
+            _ => symbol(n),
+        },
+    });
+    log(&format!("selftest: pad open {}, read {}", pad.is_ok(), pad.as_ref().is_ok_and(|p| p.read().is_some())));
+    log(&format!("selftest: exec memory {:?}", exec_test()));
+    match start_guest() {
+        Ok(mut a) => {
+            orbis::sleep_us(200_000);
+            let x0 = X.load(SeqCst);
+            Pad::default().diff(&Pad { left: [255, 128], ..Pad::default() }, |e| { QUEUE.push(e); });
+            orbis::sleep_us(200_000);
+            let x1 = X.load(SeqCst);
+            a.stop();
+            log(&format!("selftest: Android sample {} frames, square x {x0} -> {x1}, stopped", FRAMES.load(SeqCst)));
+        }
+        Err(e) => log(&format!("selftest: Android sample failed: {e}")),
+    }
+    loop { orbis::sleep_us(1_000_000) }
+}
+
+#[no_mangle]
+pub extern "C" fn main() -> i32 {
+    orbis::log_start();
+    let mut info: Vec<String> = Vec::new();
+    info.push(format!("RoStation probe {}  (this is not Roblox)", env!("CARGO_PKG_VERSION")));
+    info.push(format!("firmware {}  PS4 Pro mode: {}", orbis::firmware(), if orbis::is_pro() { "yes" } else { "no" }));
+    info.push(format!("direct memory {} MiB, flexible free {:?} MiB", orbis::direct_memory() >> 20, orbis::flexible_memory().map(|n| n >> 20)));
+    info.push(format!("cpu {}", cpu_features()));
+    let pad = orbis::Controller::open();
+    if let Err((f, e)) = &pad { info.push(format!("controller: {f} failed {e:#x}")); }
+    for l in &info { log(l); }
+
+    #[cfg(feature = "no-gpu-selftest")]
+    if true { selftest(&pad) }
+
+    // 512 MiB of video memory is plenty for the test scene.
+    if unsafe { gl::ps4glInit(512 << 20) } != 1 {
+        log("ps4glInit failed, see /data/ps4gl/log.txt");
+        loop { orbis::sleep_us(1_000_000) }
+    }
+    let scene = match unsafe { gl::Scene::new() } {
+        Ok(s) => s,
+        Err(e) => { log(e); loop { orbis::sleep_us(1_000_000) } }
+    };
+    log("GPU scene ready");
+    android_runtime::install(Platform {
+        log, sleep_us: orbis::sleep_us, swap: || unsafe { gl::ps4glSwapBuffers() }, symbol, width: 1920, height: 1080,
+    });
+
+    let mut px = alloc::vec![0u32; gl::HUD_W * gl::HUD_H];
+    let (mut prev, mut frames, mut n) = (Pad::default(), Frames::default(), 0u32);
+    let (mut yaw, mut pitch, mut dist) = (0.6f32, 0.45f32, 38.0f32);
+    let mut perf = String::from("measuring...");
+    let mut android = String::from("not tested: press TRIANGLE");
+    loop {
+        let t0 = orbis::now_us();
+        // Read the controller as late as possible, right before the frame that uses it.
+        let sample = pad.as_ref().ok().and_then(|p| p.read());
+        let cur = sample.as_ref().map(pad_of).unwrap_or_default();
+        let pressed = cur.buttons & !prev.buttons;
+        prev = cur;
+        let a = cur.axes();
+        yaw += a[0] * 0.04 + 0.003;
+        pitch = (pitch + a[1] * 0.03).clamp(-1.4, 1.4);
+        dist = (dist + a[3] * 0.5).clamp(12.0, 90.0);
+
+        if pressed & TRIANGLE != 0 {
+            log(&format!("TRIANGLE: Android test, {}", frames.report()));
+            android = match exec_test().map_err(|e| format!("exec memory refused: {e}")).and_then(|_| {
+                log("exec test passed");
+                start_guest().map_err(|e| format!("Android library failed: {e}"))
+            }) {
+                Ok(mut act) => {
+                    // The Android app draws from its own thread now; this one only feeds input.
+                    let (mut last, start) = (Pad::default(), orbis::now_us());
+                    loop {
+                        let now = pad.as_ref().ok().and_then(|p| p.read()).as_ref().map(pad_of).unwrap_or_default();
+                        if now.buttons & OPTIONS != 0 { break }
+                        last.diff(&now, |e| { if !QUEUE.push(e) { log("input queue full, event dropped") } });
+                        last = now;
+                        orbis::sleep_us(1000);
+                    }
+                    act.stop();
+                    format!("sample ran for {} s and stopped cleanly", (orbis::now_us() - start) / 1_000_000)
+                }
+                Err(e) => e,
+            };
+            log(&format!("Android test: {android}"));
+            frames = Frames::default();
+            n = 0;
+        }
+
+        if n % 30 == 0 {
+            if n % 120 == 0 && n > 0 { perf = frames.report(); if n % 1200 == 0 { log(&perf) } }
+            let mut l = info.clone();
+            l.push(format!("GPU scene: {} cubes, 1920x1080", gl::CUBES));
+            l.push(perf.clone());
+            l.push(match &sample {
+                Some(d) => format!("pad {:06x} L {:?} R {:?} L2 {} R2 {}", d.buttons, d.left, d.right, d.l2, d.r2),
+                None => "pad: no input".into(),
+            });
+            l.push(format!("Android: {android}"));
+            l.push(String::new());
+            l.push("sticks: camera   TRIANGLE: Android library test".into());
+            l.push("in the test: left stick, X changes colour, OPTIONS returns".into());
+            l.push("log: /data/rostation/log.txt".into());
+            render_text(&mut px, &l);
+            unsafe { scene.set_text(&px) }
+        }
+        unsafe { scene.draw(yaw, pitch, dist) }
+        let cpu = orbis::now_us() - t0;
+        unsafe { gl::ps4glSwapBuffers() }
+        frames.tick(orbis::now_us(), cpu);
+        n = n.wrapping_add(1);
+    }
+}
