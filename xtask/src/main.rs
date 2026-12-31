@@ -58,7 +58,7 @@ fn pkg(d: &Dirs, selftest: bool) -> R {
     let native = d.root.join("native");
     let mut objs = vec![];
     for (dir, src, cxx) in [(gl.join("src"), "ps4gl.cpp", true), (gl.join("src"), "ps4gl_heap.c", false),
-        (native.clone(), "glsl_compiler.cpp", true), (native.clone(), "mesa_stubs.c", false)] {
+        (native.clone(), "glsl_compiler.cpp", true), (native.clone(), "mesa_stubs.c", false), (native.clone(), "varargs.c", false)] {
         let o = d.build.join(format!("{src}.o"));
         let mut c = Command::new(llvm(if cxx { "clang++" } else { "clang" }));
         c.args(["--target=x86_64-pc-freebsd12-elf", "-march=btver2", "-fPIC", "-funwind-tables", "-O2", "-w", "-D_GNU_SOURCE", "-isysroot"]).arg(&tc);
@@ -80,7 +80,7 @@ fn pkg(d: &Dirs, selftest: bool) -> R {
         return run(Command::new(fself).arg(format!("-in={}", elf.display())).arg(format!("-out={}", out.join("app.oelf").display()))
             .arg(format!("-eboot={}", out.join("eboot.bin").display())).args(["--paid", "0x3800000000000011"]));
     }
-    run(Command::new(python()).arg(gl.join("tools/mkpkg.py")).arg(&elf).args(["--title", "RoStation Probe", "--title-id", "RSTN00001", "--label", "ROSTATIONPROBE00", "--version", "01.04"])
+    run(Command::new(python()).arg(gl.join("tools/mkpkg.py")).arg(&elf).args(["--title", "RoStation Probe", "--title-id", "RSTN00001", "--label", "ROSTATIONPROBE00", "--version", "01.05"])
         .arg("-o").arg(d.build.join("pkg")).env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1"))
 }
 

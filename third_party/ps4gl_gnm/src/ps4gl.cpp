@@ -384,8 +384,8 @@ static int CapSlot( GLenum cap ) { return (int)( cap & 63 ); }
 // =====================================================================
 // Шейдеры и программы: .sb из tools/shadersbC.py (разбор как в tools/sbformat.py)
 // =====================================================================
-struct UniformElem { std::string name; int off; int size; int count; };
-struct SamplerDecl { std::string name; int index; };
+struct UniformElem { std::string name; int off; int size; int count; int glType = 0; };
+struct SamplerDecl { std::string name; int index; int glType = 0; };
 struct Shader
 {
 	GLenum type = 0;
@@ -407,7 +407,7 @@ struct Shader
 };
 static std::map<GLuint, Shader *> s_shaders;
 
-struct ProgUniform { std::string name; int vsOff, psOff, size; int sampler; };	// sampler >= 0 — номер текстуры PS
+struct ProgUniform { std::string name; int vsOff, psOff, size; int sampler; int glType = 0, count = 1; };	// sampler >= 0 — номер текстуры PS
 struct Program
 {
 	GLuint vs = 0, ps = 0;
@@ -543,14 +543,14 @@ static bool LinkProgram( GLuint id, Program *p )
 	auto add = [&]( const UniformElem &e, bool isVs ) {
 		for ( auto &u : p->uniforms )
 			if ( u.name == e.name ) { ( isVs ? u.vsOff : u.psOff ) = e.off; if ( e.size > u.size ) u.size = e.size; return; }
-		ProgUniform u = { e.name, isVs ? e.off : -1, isVs ? -1 : e.off, e.size, -1 };
+		ProgUniform u = { e.name, isVs ? e.off : -1, isVs ? -1 : e.off, e.size, -1, e.glType, e.count > 0 ? e.count : 1 };
 		p->uniforms.push_back( u );
 	};
 	for ( auto &e : vs->elems ) add( e, true );
 	for ( auto &e : ps->elems ) add( e, false );
 	for ( auto &sd : ps->samplers )
 	{
-		ProgUniform u = { sd.name, -1, -1, 0, sd.index };
+		ProgUniform u = { sd.name, -1, -1, 0, sd.index, sd.glType, 1 };
 		p->uniforms.push_back( u );
 	}
 	p->vsCB.assign( vs->cbSize > 0 ? vs->cbSize : 16, 0 );
@@ -1656,7 +1656,24 @@ void glBufferSubData( GLenum target, GLintptr off, GLsizeiptr size, const void *
 	BufferBeforeWrite( b );
 	if ( b->data ) memcpy( (char *)b->data + off, data, size );
 }
-GLenum glCheckFramebufferStatus( GLenum ) { return GL_FRAMEBUFFER_COMPLETE; }
+GLenum glCheckFramebufferStatus( GLenum target )
+{
+	Target t;
+	return GetTarget( target == 0x8CA8 ? s_readFbo : s_drawFbo, t ) ? GL_FRAMEBUFFER_COMPLETE : 0x8CD6;	// READ_FRAMEBUFFER, INCOMPLETE_ATTACHMENT
+}
+// RoStation: типы известны у шейдеров, собранных на консоли
+void glGetActiveUniform( GLuint prog, GLuint i, GLsizei cap, GLsizei *len, GLint *size, GLenum *type, GLchar *name )
+{
+	Program *p = s_programs.count( prog ) ? s_programs[prog] : NULL;
+	if ( !p || i >= p->uniforms.size() ) { GlError( GL_INVALID_VALUE ); return; }
+	const ProgUniform &u = p->uniforms[i];
+	std::string n = u.count > 1 ? u.name + "[0]" : u.name;
+	if ( size ) *size = u.count;
+	if ( type ) *type = (GLenum)u.glType;
+	int w = 0;
+	if ( name && cap > 0 ) { w = snprintf( name, cap, "%s", n.c_str() ); if ( w >= cap ) w = cap - 1; }
+	if ( len ) *len = w;
+}
 void glClear( GLbitfield mask )
 {
 		DoClear( mask );
@@ -1710,8 +1727,8 @@ void glCompileShader( GLuint id )
 	sh->tableReg = rs.tableReg;
 	sh->cbSize = rs.cbSize;
 	sh->elems.clear(); sh->samplers.clear();
-	for ( auto &u : rs.uniforms ) sh->elems.push_back( { u.name, u.offset, u.size, u.count } );
-	for ( auto &t : rs.samplers ) sh->samplers.push_back( { t.name, t.binding - 1 } );
+	for ( auto &u : rs.uniforms ) sh->elems.push_back( { u.name, u.offset, u.size, u.count, u.glType } );
+	for ( auto &t : rs.samplers ) sh->samplers.push_back( { t.name, t.binding - 1, t.glType } );
 	sh->ins = rs.ins; sh->outs = rs.outs; sh->inLocs = rs.inLocs;
 	sh->valid = true;
 }
@@ -2018,6 +2035,9 @@ void glGetProgramiv( GLuint id, GLenum pname, GLint *v )
 	*v = 0;
 	if ( pname == GL_LINK_STATUS || pname == GL_VALIDATE_STATUS )
 		*v = s_programs.count( id ) && s_programs[id]->linked ? 1 : 0;
+	else if ( pname == 0x8B86 /* ACTIVE_UNIFORMS */ && s_programs.count( id ) ) *v = (GLint)s_programs[id]->uniforms.size();
+	else if ( pname == 0x8B87 /* ACTIVE_UNIFORM_MAX_LENGTH */ && s_programs.count( id ) )
+		for ( auto &u : s_programs[id]->uniforms ) if ( (GLint)u.name.size() + 4 > *v ) *v = (GLint)u.name.size() + 4;	// "[0]" и нуль
 }
 void glGetQueryObjectuiv( GLuint, GLenum, GLuint *v ) { if ( v ) *v = 1; }
 void glGetShaderInfoLog( GLuint id, GLsizei cap, GLsizei *len, GLchar *log )
@@ -2238,7 +2258,7 @@ void glTexImage2D( GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
 	if ( px || s_boundBuffer[3] ) TexUpload( t, 0, 0, w, h, fmt, type, px );
 }
 void glTexImage3D( GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void * ) { }
-void glTexParameterfv( GLenum, GLenum, const GLfloat * ) {}
+void glTexParameterfv( GLenum target, GLenum p, const GLfloat *v ) { if ( v ) glTexParameteri( target, p, (GLint)v[0] ); }
 void glTexParameteri( GLenum target, GLenum p, GLint v )
 {
 	Texture *t = BoundTex( target );

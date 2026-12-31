@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 
-struct RsUniform { std::string name; int offset, size, count; };
-struct RsSampler { std::string name; int binding; };
+struct RsUniform { std::string name; int offset, size, count, glType; };
+struct RsSampler { std::string name; int binding, glType; };
 
 struct RsShader
 {

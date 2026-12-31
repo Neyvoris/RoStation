@@ -97,10 +97,10 @@ bool RsCompileGlsl( bool vertex, const char *source, uint32_t addressHi, RsShade
 		if ( u.offset < 0 )
 		{
 			if ( u.getType()->getBasicType() != glslang::EbtSampler ) return Fail( out, "unsupported uniform " + name );
-			out.samplers.push_back( { name, u.getBinding() } );
+			out.samplers.push_back( { name, u.getBinding(), u.glDefineType } );
 			continue;
 		}
-		out.uniforms.push_back( { name, u.offset, 0, u.size } );
+		out.uniforms.push_back( { name, u.offset, 0, u.size, u.glDefineType } );
 	}
 	// A uniform reaches to the next one, padding included: PS4GL clips writes by this size.
 	std::vector<int> ends;

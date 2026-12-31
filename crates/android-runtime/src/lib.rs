@@ -153,7 +153,10 @@ unsafe extern "C" fn egl_create_context(_d: *mut c_void, _c: *mut c_void, _s: *m
     }
     ONE
 }
-extern "C" fn egl_make_current(_d: *mut c_void, _a: *mut c_void, _b: *mut c_void, _c: *mut c_void) -> u32 { 1 }
+static CONTEXT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+extern "C" fn egl_make_current(_d: *mut c_void, _a: *mut c_void, _b: *mut c_void, c: *mut c_void) -> u32 { CONTEXT.store(c, Release); 1 }
+/// One drawing thread is supported, so the context is not kept per thread.
+extern "C" fn egl_current_context() -> *mut c_void { CONTEXT.load(Acquire) }
 unsafe extern "C" fn egl_query_surface(_d: *mut c_void, _s: *mut c_void, a: i32, v: *mut i32) -> u32 {
     *v = match a { 0x3057 => platform().width, 0x3056 => platform().height, _ => { EGL_ERROR.store(EGL_BAD_ATTRIBUTE, Relaxed); return 0 } };
     1
@@ -192,7 +195,7 @@ table! {
     "eglCreateContext" => egl_create_context, "eglMakeCurrent" => egl_make_current, "eglQuerySurface" => egl_query_surface,
     "eglSwapBuffers" => egl_swap, "eglSwapInterval" => egl_swap_interval, "eglDestroySurface" => egl_two,
     "eglDestroyContext" => egl_two, "eglTerminate" => egl_terminate, "eglGetError" => egl_error,
-    "eglGetProcAddress" => egl_proc,
+    "eglGetProcAddress" => egl_proc, "eglGetCurrentContext" => egl_current_context,
 }
 
 /// Address of an Android system symbol, or `None` if it is not supported.

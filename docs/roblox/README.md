@@ -11,13 +11,17 @@
 | TLS-сегмент | нет |
 | Конструкторы | 2409 |
 
-## Чего не хватает RoStation 0.2.2
+## Чего не хватает RoStation 0.3.0
 
-| Часть | Нужно | Состояние |
+Из 594 функций выдаются 268, не хватает 326.
+
+| Часть | Нужно | Осталось |
 | --- | --- | --- |
-| GL | 74 | 64 работают; нет `glCompressedTexSubImage2D`, `glCopyTexSubImage2D`, `glGetActiveUniform`; заглушки: `glCheckFramebufferStatus`, `glClearStencil`, `glReleaseShaderCompiler`, `glStencilFunc`, `glStencilMask`, `glStencilOp`, `glTexParameterfv` |
-| EGL | 17 | нет `eglCreatePbufferSurface`, `eglGetCurrentContext` |
-| NDK | 71 | есть 7 |
-| libc, libm, libdl и журнал | 432 | одноимённые символы в библиотеках OpenOrbis или у нас есть для 381. Это не значит, что они подходят: `epoll`, `eventfd`, `timerfd`, `prctl`, `syscall` рассчитаны на Linux, а структуры и коды ошибок bionic отличаются |
+| GL | 74 | 6: `glCompressedTexSubImage2D`, `glCopyTexSubImage2D`, `glClearStencil`, `glStencilFunc`, `glStencilMask`, `glStencilOp` |
+| EGL | 17 | `eglCreatePbufferSurface` |
+| NDK | 71 | 64: ресурсы, видео, настройки, часть `ALooper` |
+| libc и другое | 432 | потоки, файлы, сеть, сигналы, память, многобайтовые строки, свойства системы |
+
+Почему часть функций нельзя просто взять из библиотеки PS4, написано в начале `crates/app/src/bionic.rs`: на Android другой размер `long double` и `wchar_t`, другие коды ошибок и структуры.
 
 Функции, которые клиент запрашивает через `eglGetProcAddress` и `dlsym`, и его Java-часть в список не входят.

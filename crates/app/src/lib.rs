@@ -4,13 +4,14 @@
 //! ordinary homebrew process may execute an Android library. It does not run Roblox.
 #![no_std]
 extern crate alloc;
+mod bionic;
 mod gl;
 mod orbis;
 mod update;
 use alloc::{ffi::CString, format, string::String, vec::Vec};
 use android_loader::{Image, Memory, Prot};
 use android_runtime::{input::*, Activity, Platform};
-use core::{ffi::c_void, fmt::Write};
+use core::fmt::Write;
 use font8x8::UnicodeFonts;
 use orbis::log;
 
@@ -98,31 +99,31 @@ fn canary_test() -> String {
 extern "C" {
     fn pthread_create(t: *mut usize, a: *const u8, f: extern "C" fn(*mut u8) -> *mut u8, d: *mut u8) -> i32;
     fn pthread_join(t: usize, r: *mut *mut u8) -> i32;
-    fn memcpy(d: *mut c_void, s: *const c_void, n: usize) -> *mut c_void;
-    fn memset(d: *mut c_void, c: i32, n: usize) -> *mut c_void;
-    fn memmove(d: *mut c_void, s: *const c_void, n: usize) -> *mut c_void;
 }
 
-/// The libc names the sample needs, plus GLES 2 calls that PS4GL really implements.
-/// Run-time GLSL goes to native/glsl_compiler.cpp.
+/// System functions outside the Android runtime crate: the C library and OpenGL. OpenGL names are
+/// listed one by one, because PS4GL also has entries that do nothing. Missing from the Roblox
+/// list: stencil, `glCopyTexSubImage2D`, `glCompressedTexSubImage2D`.
 fn symbol(name: &str) -> Option<usize> {
     const GL: &[&str] = &[
-        "glClear", "glClearColor", "glEnable", "glDisable", "glScissor", "glViewport", "glCreateShader",
-        "glShaderSource", "glCompileShader", "glGetShaderiv", "glGetShaderInfoLog", "glCreateProgram", "glAttachShader", "glLinkProgram",
-        "glGetProgramiv", "glUseProgram", "glGetUniformLocation", "glGetAttribLocation", "glUniform4f", "glGenBuffers", "glBindBuffer",
-        "glBufferData", "glVertexAttribPointer", "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glGetError"];
-    match name {
-        "pthread_create" => Some(pthread_create as *const () as usize),
-        "pthread_join" => Some(pthread_join as *const () as usize),
-        "memcpy" => Some(memcpy as *const () as usize),
-        "memset" => Some(memset as *const () as usize),
-        "memmove" => Some(memmove as *const () as usize),
-        _ if GL.contains(&name) => {
-            let p = unsafe { gl::ps4glGetProcAddress(CString::new(name).ok()?.as_ptr()) } as usize;
-            (p != 0).then_some(p)
-        }
-        _ => None,
-    }
+        "glActiveTexture", "glAttachShader", "glBindAttribLocation", "glBindBuffer", "glBindFramebuffer", "glBindRenderbuffer",
+        "glBindTexture", "glBlendFunc", "glBlendFuncSeparate", "glBufferData", "glBufferSubData", "glCheckFramebufferStatus",
+        "glClear", "glClearColor", "glClearDepthf", "glColorMask", "glCompileShader", "glCompressedTexImage2D",
+        "glCreateProgram", "glCreateShader", "glCullFace", "glDeleteBuffers", "glDeleteFramebuffers", "glDeleteProgram",
+        "glDeleteRenderbuffers", "glDeleteShader", "glDeleteTextures", "glDepthFunc", "glDepthMask", "glDisable",
+        "glDisableVertexAttribArray", "glDrawArrays", "glDrawElements", "glEnable", "glEnableVertexAttribArray", "glFramebufferRenderbuffer",
+        "glFramebufferTexture2D", "glGenBuffers", "glGenFramebuffers", "glGenRenderbuffers", "glGenTextures", "glGenerateMipmap",
+        "glGetActiveUniform", "glGetAttribLocation", "glGetError", "glGetIntegerv", "glGetProgramInfoLog", "glGetProgramiv",
+        "glGetShaderInfoLog", "glGetShaderiv", "glGetString", "glGetUniformLocation", "glLinkProgram", "glPixelStorei",
+        "glPolygonOffset", "glReadPixels", "glReleaseShaderCompiler", "glRenderbufferStorage", "glScissor", "glShaderSource",
+        "glTexImage2D", "glTexParameterf", "glTexParameterfv", "glTexParameteri", "glTexSubImage2D", "glUniform1i",
+        "glUniform4f", "glUseProgram", "glVertexAttribPointer", "glViewport",
+    ];
+    bionic::symbol(name).or_else(|| {
+        if !GL.contains(&name) { return None }
+        let p = unsafe { gl::ps4glGetProcAddress(CString::new(name).ok()?.as_ptr()) } as usize;
+        (p != 0).then_some(p)
+    })
 }
 
 fn start_guest() -> Result<Activity, String> {
@@ -139,6 +140,8 @@ fn client_test() -> Result<String, String> {
     use core::cell::RefCell;
     extern "C" fn absent() -> ! { log("a missing function was called"); loop { orbis::sleep_us(1_000_000) } }
     let t0 = orbis::now_us();
+    let tests = bionic::selftest().map_err(|n| format!("C library check failed: {n}"))?;
+    log(&format!("C library: {tests} checks passed, {} functions passed on", bionic::PASSED_ON));
     log("client library: reading");
     let (file, n, len) = orbis::map_file(c"/data/rostation/client/libroblox.so")?;
     let t1 = orbis::now_us();
@@ -146,7 +149,7 @@ fn client_test() -> Result<String, String> {
         let img = Image::parse(unsafe { core::slice::from_raw_parts(file, n) }).map_err(|e| format!("{e:?}"))?;
         let imports = img.imports().map_err(|e| format!("{e:?}"))?;
         let missing = RefCell::new(Vec::<String>::new());
-        for s in &imports { if !s.weak && android_runtime::resolve(&s.name).is_none() { missing.borrow_mut().push(s.name.clone()) } }
+        for s in &imports { if !s.weak && !android_runtime::NAMES.contains(&s.name.as_str()) && symbol(&s.name).is_none() { missing.borrow_mut().push(s.name.clone()) } }
         log(&format!("client library: {} MiB, {} imports, {} not provided yet", n >> 20, imports.len(), missing.borrow().len()));
         log("client library: mapping (if this is the last line, it did not fit)");
         let lib = unsafe { img.load(&mut orbis::Mem, &|n| android_runtime::resolve(n).or(Some(absent as *const () as usize))) }.map_err(|e| format!("{e:?}"))?;
