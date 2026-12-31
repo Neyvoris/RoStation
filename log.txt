@@ -1,0 +1,27 @@
+      1007 ms  RoStation probe 0.1.1  (this is not Roblox)
+      1018 ms  firmware 12.00  PS4 Pro mode: yes
+      1018 ms  direct memory 5120 MiB, flexible free Ok(438) MiB
+      1018 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1060 ms  GPU scene ready
+     12705 ms  TRIANGLE: Android test, fps 59.9  worst 16.7 ms  late 0/99  cpu 0.25 ms
+     12706 ms  exec test: mprotect(R+X), 16 KiB
+     12706 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     12706 ms  exec test passed
+     12707 ms  Android library mapped at 0x20036c000, 64 KiB
+     12707 ms  [android] hello-android: onCreate
+     12707 ms  [android] hello-android: rendering
+     29873 ms  [android] hello-android: stopped
+     29873 ms  Android test: sample ran for 17 s and stopped cleanly
+     29886 ms  exec test: mprotect(R+X), 65536 KiB
+     29887 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     29914 ms  exec test: mprotect(R+X), 131072 KiB
+     29916 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     29970 ms  exec test: mprotect(R+X), 262144 KiB
+     29973 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     30058 ms  exec test: mprotect(R+X), 393216 KiB
+     30062 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     30074 ms  code block: 384 MiB OK
+     30075 ms  fs:0x28 test (if this is the last line, the slot is not readable)
+     30475 ms  fs:0x28 main 0x0, thread 0x0
+     30475 ms  fs:0x28: readable, stable
+     50477 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.25 ms
