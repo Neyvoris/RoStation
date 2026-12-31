@@ -36,12 +36,15 @@ pub fn swap() {
     if n != 0 { picture(n) }
 }
 
+/// Pictures of a game: the client was asked to start one now.
+pub fn game() { GAME.store(orbis::now_us() as usize | 1, SeqCst) }
+static GAME: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 /// The number of the picture that the next `swap` takes, or 0.
 static WANTED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// A small picture of what is on the screen, for reports.
 fn picture(n: u32) {
-    const W: usize = 480;
-    const H: usize = 270;
+    const W: usize = 960;
+    const H: usize = 540;
     let mut b: Vec<u8> = Vec::with_capacity(54 + W * H * 3);
     let size = (54 + W * H * 3) as u32;
     b.extend_from_slice(b"BM");
@@ -59,11 +62,15 @@ pub fn give(mut input: impl FnMut()) {
     orbis::log_in_background();
     OWNER.store(CLIENT, SeqCst);
     let (t0, mut last, mut seen, mut pictures) = (orbis::now_us(), orbis::now_us(), 0, 0);
+    let (mut game, mut taken, mut number) = (0usize, 0usize, 0u32);
     while !start::broken() {
         input();
         orbis::sleep_us(4000);
         let now = orbis::now_us();
         if pictures < 6 && FRAMES.load(SeqCst) > 2 && now - t0 > [3, 8, 15, 30, 60, 120][pictures] * 1_000_000 { pictures += 1; WANTED.store(pictures as u32, SeqCst) }
+        let g = GAME.load(SeqCst);
+        if g != game { (game, taken) = (g, 0) }
+        if game != 0 && taken < 6 && now as i64 - game as i64 > [6, 10, 15, 22, 35, 60][taken] * 1_000_000 { taken += 1; WANTED.store(6 + number % 12 + 1, SeqCst); number += 1 }
         if now - last < 5_000_000 { continue }
         let n = FRAMES.load(SeqCst);
         if now - t0 < 600_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }

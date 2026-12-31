@@ -146,3 +146,19 @@
 
 - Changed pages of a mapped file reach the file within a second, and before it is opened again; failures are logged.
 - At the start, cached patches that begin with zeros are removed. The client downloads them again. Checked with an artificial zero file.
+
+## 0.11.4 on the PS4 Pro and 0.11.5, 31.12.2026
+
+0.11.4 on the console, one start:
+
+- The zero cache was removed and the menu came back. 16 of 16 graphics checks passed.
+- The first game opened: connection, join, terrain and materials, about 50 frames a second at best. Denis saw wrong textures and artifacts.
+- Lumber Tycoon 2 connected and then stopped drawing. The client's allocator (mimalloc) asked 27 times for a block of 1 GiB and got error 12 with 1.5 GiB free. That the hang comes from this is likely, not proven.
+- `UniversalApp_cache` was written as zeros again, and not through a mapping. The cause is open; 0.11.4 and later remove the file at the next start.
+
+0.11.5, checked in the emulator only (no GPU there):
+
+- Large mappings get addresses above 64 GiB; the space below 32 GiB was the likely shortage. `/proc/sys/vm/overcommit_memory` says 2, so mimalloc takes memory only when it needs it.
+- Changing a texture that queued draws still read goes through the GPU, in order. Before, the change also reached what was drawn earlier.
+- `glCopyTexSubImage2D` accepts every colour format; before it failed with error 502 in each frame.
+- Constant and code caches are cleared with the others. OpenGL errors are logged with the place, large writes with their first bytes, and pictures are saved inside a game.

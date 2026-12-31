@@ -111,7 +111,21 @@ unsafe extern "C" fn open(p: S, flags: c_int, mode: u32) -> c_int {
 }
 pub unsafe extern "C" fn close(fd: c_int) -> c_int { net::closed(fd); done(sceKernelClose(fd)) }
 pub unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { if let Some(r) = net::read(fd, p, n) { return r } let r = long(sceKernelRead(fd, p, n)); net::moved(fd, false, r); net::touched(fd, false); r }
-pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(sceKernelWrite(fd, p, n)); net::moved(fd, true, r); net::touched(fd, true); r }
+pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(write_all(fd, p, n)); net::moved(fd, true, r); net::touched(fd, true); r }
+/// Large writes go in parts. The 62 MiB patch cache arrived as zeros, and the log shall tell whether it was given as zeros.
+unsafe fn write_all(fd: c_int, p: *const c_void, n: usize) -> isize {
+    const PART: usize = 1 << 20;
+    if n <= 4 * PART { return sceKernelWrite(fd, p, n) }
+    let b = core::slice::from_raw_parts(p.cast::<u8>(), n);
+    orbis::log(&format!("files: writing {} MiB, starts with {:02x?}, {} zeros in the first 4096", n >> 20, &b[..8], b[..4096].iter().filter(|b| **b == 0).count()));
+    let mut at = 0;
+    while at < n {
+        let r = sceKernelWrite(fd, p.cast::<u8>().add(at).cast(), PART.min(n - at));
+        if r <= 0 { return if at > 0 { at as isize } else { r } }
+        at += r as usize;
+    }
+    at as isize
+}
 unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize { let r = long(sceKernelWritev(fd, v, n)); net::moved(fd, true, r); net::touched(fd, true); r }
 unsafe extern "C" fn pread(fd: c_int, p: P, n: usize, at: i64) -> isize { long(k_pread(fd, p, n, at)) }
 unsafe extern "C" fn pwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize { long(sceKernelPwrite(fd, p, n, at)) }

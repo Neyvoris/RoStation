@@ -76,6 +76,7 @@ impl Launch {
             if run(NAMES[0], |e, n| unsafe { cordial_appbridge_start_game(self.calls[0], assets.as_ptr(), w, h, &f, &mut out, e, n) }) {
                 log(&format!("game: the client answered {out}"));
                 self.playing = true;
+                crate::screen::game();
                 self.bare(&[1, 2]);
             }
         }

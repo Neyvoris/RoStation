@@ -5,9 +5,9 @@
 An experimental Android compatibility layer for the PlayStation 4, written in Rust. It runs the unmodified
 official Android client of Roblox on the console itself: no PC, no streaming, no Linux.
 
-**Status (0.11.4, 2026-12-31).** On a PS4 Pro the client starts, signs in with a code from a phone, and shows its menu
-and game pages at up to 60 frames a second. The controller works. Starting a game was added in 0.11.3 and has not
-been reached on the console yet: 0.11.3 stopped at a damaged cache file, which 0.11.4 removes. There is no sound, and the sign-in is not kept between starts.
+**Status (0.11.5, 2026-12-31).** On a PS4 Pro the client starts, signs in with a code from a phone, and shows its menu
+and game pages at up to 60 frames a second. The controller works. In 0.11.4 one game opened,
+with wrong textures, and another hung for lack of memory. 0.11.5 has fixes for both, not yet tried on the console. There is no sound, and the sign-in is not kept between starts.
 
 This is not a product of Roblox or Sony. The client's protection and integrity checks are not bypassed.
 

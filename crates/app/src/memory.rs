@@ -68,14 +68,22 @@ unsafe fn drop_range(a: usize, n: usize) -> Result<(), c_int> {
         Ok(())
     }).map(|_| ())
 }
+/// Without an address the kernel looks for room below 32 GiB only, where the program itself lies too. That space
+/// was full in 0.11.4: requests failed with 1.5 GiB of memory left. Applications have more from here on.
+const ROOMY: usize = 0x10_0000_0000;
 unsafe fn reserve(at: usize, n: usize) -> Result<usize, c_int> {
-    let mut p = at as P;
-    check(sceKernelReserveVirtualRange(&mut p, n, if at != 0 { FIXED } else { 0 }, PAGE))?;
-    Ok(p as usize)
+    let one = |hint: usize, flags: c_int| { let mut p = hint as P; check(sceKernelReserveVirtualRange(&mut p, n, flags, PAGE)).map(|_| p as usize) };
+    if at != 0 { return one(at, FIXED) }
+    let (first, second) = if n >= 16 << 20 { (ROOMY, 0) } else { (0, ROOMY) };
+    one(first, 0).or_else(|_| one(second, 0))
 }
 /// Zeroed read-write memory, at `at` unless that is 0. One block of the console's memory when there is one,
 /// otherwise several: Roblox asked for 160 MiB at once and there was no block of that size (0.11.1).
 unsafe fn commit(at: usize, n: usize) -> Result<usize, c_int> {
+    if at == 0 && n >= 16 << 20 {
+        let p = reserve(0, n)?;
+        return commit(p, n).inspect_err(|_| { let _ = drop_range(p, n); });
+    }
     match commit_whole(at, n) { Err(ENOMEM) if n >= 1 << 20 => {} r => return r }
     let p = if at == 0 { reserve(0, n)? } else { at };
     let half = (n / 2 + PAGE - 1) & !(PAGE - 1);
@@ -95,7 +103,14 @@ unsafe fn commit_whole(at: usize, n: usize) -> Result<usize, c_int> {
         if sceKernelAllocateMainDirectMemory(n, align, 0, &mut phys) < 0 { return Err(ENOMEM) }
     }
     let mut p = at as P;
-    if let Err(e) = check(sceKernelMapDirectMemory(&mut p, n, 3, if at != 0 { FIXED } else { 0 }, phys, align)) { sceKernelReleaseDirectMemory(phys, n); return Err(e) }
+    let mut r = check(sceKernelMapDirectMemory(&mut p, n, 3, if at != 0 { FIXED } else { 0 }, phys, align));
+    if r.is_err() && at == 0 { p = ROOMY as P; r = check(sceKernelMapDirectMemory(&mut p, n, 3, 0, phys, align)) }
+    if let Err(e) = r {
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        if SAID.fetch_add(1, Relaxed) < 5 { orbis::log(&format!("memory: no room for {n:#x} at {at:#x}, error {e}")) }
+        sceKernelReleaseDirectMemory(phys, n);
+        return Err(e);
+    }
     ptr::write_bytes(p.cast::<u8>(), 0, n);
     Ok(p as usize)
 }
@@ -344,6 +359,8 @@ pub fn selftest() -> Result<usize, String> {
         want!("mmap at a fixed address", mmap(r + 65 * M, M, 3, NEW | FIXED, -1, 0) as usize == r + 65 * M && whole(r + 64 * M, M, 9) && whole(r + 65 * M, M, 0));
         want!("mmap takes memory away", mmap(r + 64 * M, M, 0, NEW | FIXED, -1, 0) as usize == r + 64 * M);
         want!("munmap of everything", munmap(r, 1 << 30) == 0);
+        let r = mmap(0, 40 << 30, 0, NEW | 0x4000, -1, 0) as usize;
+        want!("40 GiB of addresses", r != usize::MAX && mprotect(r + (39 << 30), M, 3) == 0 && whole(r + (39 << 30), M, 0) && munmap(r, 40 << 30) == 0);
         want!("memory given back", free_memory() == before);
         want!("a file mapped for writing", files::mapping_works(|n, fd| mmap(0, n, 3, 1, fd, 0) as usize, |p, n| munmap(p, n) == 0));
         want!("sysconf", sysconf(0x27) == 0x4000 && sysconf(0x63) > 0);

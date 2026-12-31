@@ -60,6 +60,10 @@ pub fn screen() -> Option<String> { SCREEN.with(|s| (!s.is_empty()).then(|| s.cl
 pub fn proc_files() {
     let (all, free) = (orbis::direct_memory(), memory::free_memory());
     let used = all - free.min(all);
+    // Every page given out here is backed by memory at once, so nothing can be promised beyond it: 2 means that.
+    // The client's allocator (mimalloc) then asks for addresses first and for memory when it needs it.
+    static ONCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if !ONCE.swap(true, core::sync::atomic::Ordering::Relaxed) { orbis::write_file(c"/data/rostation/root/proc/sys/vm/overcommit_memory", b"2\n"); }
     let put = |name: &str, text: String| {
         let (Ok(a), Ok(b)) = (CString::new(format!("/data/rostation/root/proc/{name}.new")), CString::new(format!("/data/rostation/root/proc/{name}"))) else { return };
         if orbis::write_file(&a, text.as_bytes()) { orbis::rename_file(&a, &b); }
@@ -100,6 +104,13 @@ fn folders() {
 }
 fn make(f: &str) { if let Ok(p) = CString::new(format!("/data/rostation/root/{f}")) { orbis::make_dir(&p) } }
 
+/// Before the library's constructors: its allocator reads `/proc` there.
+pub fn prepare() {
+    folders();
+    for f in ["proc", "proc/self", "proc/sys", "proc/sys/vm"] { make(f) }
+    proc_files();
+}
+
 /// The version is in the library as text: `2.751.0.1608`.
 pub fn version(file: &[u8]) -> CString {
     let good = |b: &[u8]| {
@@ -121,7 +132,7 @@ pub unsafe fn start(lib: &Library, version: &CStr, surface: bool) -> Result<(Str
     let mut c = Calls { lib, failed: 0, done: 0 };
     folders();
     crate::files::drop_empty_caches();
-    for f in ["proc", "proc/self"] { make(f) }
+    for f in ["proc", "proc/self", "proc/sys", "proc/sys/vm"] { make(f) }
     proc_files();
     cordial_app_ready_set_sink(ready);
     let looper = android_runtime::resolve("ALooper_prepare").ok_or("no looper")?;

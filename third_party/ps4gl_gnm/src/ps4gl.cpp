@@ -60,7 +60,17 @@ void ps4glLog( const char *fmt, ... )
 
 // ---- glGetError: хранится первая ошибка, пока программа её не прочитает ----
 static GLenum s_glError = GL_NO_ERROR;
-static void GlError( GLenum e ) { if ( s_glError == GL_NO_ERROR ) s_glError = e; }
+// RoStation: каждое место, где возникла ошибка, один раз попадает в журнал
+static void GlErrorAt( GLenum e, const char *fn, int line )
+{
+	if ( s_glError == GL_NO_ERROR ) s_glError = e;
+	static uint8_t s_seen[8192 / 8];
+	static int s_said;
+	if ( s_said >= 60 || line >= 8192 || ( s_seen[line / 8] >> ( line & 7 ) & 1 ) ) return;
+	s_seen[line / 8] |= 1u << ( line & 7 ); s_said++;
+	ps4glLog( "ps4gl: error %x in %s, line %d", e, fn, line );
+}
+#define GlError( e ) GlErrorAt( e, __func__, __LINE__ )
 
 static const int SCREEN_W = 1920, SCREEN_H = 1080;
 
@@ -668,7 +678,7 @@ static void FlushCaches()
 {
 	*s_cmd++ = Pkt3( 0x46, 1 ); *s_cmd++ = 0x16;			// EVENT_WRITE: CACHE_FLUSH_AND_INV_EVENT
 	*s_cmd++ = Pkt3( 0x43, 4 );								// SURFACE_SYNC
-	*s_cmd++ = ( 1u << 25 ) | ( 1u << 26 ) | ( 1u << 23 ) | ( 1u << 22 ) | ( 1u << 6 );	// CB, DB, TC, TCL1
+	*s_cmd++ = ( 1u << 25 ) | ( 1u << 26 ) | ( 1u << 23 ) | ( 1u << 22 ) | ( 1u << 6 ) | ( 1u << 27 ) | ( 1u << 29 );	// CB, DB, TC, TCL1; RoStation: и кэши констант и кода: их память используется снова
 	*s_cmd++ = 0xFFFFFFFFu; *s_cmd++ = 0; *s_cmd++ = 10;
 }
 
@@ -793,6 +803,7 @@ struct Texture
 	bool fixedSize = false;					// glTexStorage*
 	bool pow2 = false;						// уровни дополнены до степени двойки
 	int levels = 1;
+	int usedFrame = -10;					// RoStation: последний кадр, команды которого трогают текстуру
 	uint32_t filled = 1;					// какие уровни уже загружены
 	size_t mipOff[16] = {}, mipSlice[16] = {};	// начало уровня и размер одного слоя, байт
 	int mipPitch[16] = {}, mipW[16] = {}, mipH[16] = {}, mipD[16] = {};
@@ -849,6 +860,7 @@ static bool TexAlloc( Texture *t, int w, int h, int layers = 1, int deep = 1, in
 		t->bytes = bytes;
 		if ( t->mem ) memset( t->mem, 0, bytes );
 		t->filled = 1;
+		t->usedFrame = -10;
 	}
 	t->w = w; t->h = h; t->pitch = mipPitch[0]; t->rows = ( h + 7 ) & ~7; t->levels = levels; t->layers = layers; t->deep = deep; t->pow2 = pad;
 	memcpy( t->mipOff, mipOff, sizeof( mipOff ) ); memcpy( t->mipPitch, mipPitch, sizeof( mipPitch ) ); memcpy( t->mipSlice, mipSlice, sizeof( mipSlice ) );
@@ -1046,6 +1058,41 @@ static const uint8_t *UnpackSource( const void *pixels )
 	return (const uint8_t *)pixels;
 }
 
+// RoStation: запись строк в текстуру. Команды кадра выполняются при показе, поэтому если текстура уже
+// нужна этому или прошлому кадру, прямая запись изменила бы и нарисованное раньше. Тогда строки
+// кладутся в данные кадра, а в текстуру их переносит видеокарта — на своём месте среди команд.
+struct TexWriter
+{
+	bool late, begun = false;
+	explicit TexWriter( const Texture *t ) : late( t->usedFrame >= s_frameNo - 1 ) {}
+	uint8_t *Row( uint8_t *dst, size_t bytes )
+	{
+		if ( !late ) return dst;
+		uint8_t *p = s_uploadOff + bytes + 64 <= UPLOAD_BYTES / 2 && CmdRoom( 1024 ) ? (uint8_t *)Upload( NULL, bytes + 32, 32 ) : NULL;
+		if ( !p ) { late = false; SubmitAndWait(); return dst; }
+		p += (uintptr_t)dst & 31;
+		if ( !begun )
+		{
+			begun = true;
+			*s_cmd++ = Pkt3( 0x46, 1 ); *s_cmd++ = 0x10u | ( 4u << 8 );	// PS_PARTIAL_FLUSH: прежние рисования дочитали текстуру
+			*s_cmd++ = Pkt3( 0x46, 1 ); *s_cmd++ = 0x0Fu | ( 4u << 8 );	// VS_PARTIAL_FLUSH
+			FlushCaches();
+			s_fbChanged = true;												// перед следующим рисованием сбросить кэш текстур
+		}
+		for ( size_t o = 0; o < bytes; )
+		{
+			const uint32_t n = (uint32_t)( bytes - o < 1024 * 1024 ? bytes - o : 1024 * 1024 );
+			const uint64_t a = (uint64_t)(uintptr_t)( p + o ), b = (uint64_t)(uintptr_t)( dst + o );
+			*s_cmd++ = 0xC0055000u; *s_cmd++ = 1u << 31;					// DMA_DATA: память -> память, CP_SYNC
+			*s_cmd++ = (uint32_t)a; *s_cmd++ = (uint32_t)( a >> 32 );
+			*s_cmd++ = (uint32_t)b; *s_cmd++ = (uint32_t)( b >> 32 );
+			*s_cmd++ = n;
+			o += n;
+		}
+		return p;
+	}
+};
+
 static void TexUpload( Texture *t, int x0, int y0, int w, int h, GLenum fmt, GLenum type, const void *pixels, int level = 0, int z0 = 0, int d = 1 )
 {
 	const uint8_t *src = UnpackSource( pixels );
@@ -1062,11 +1109,12 @@ static void TexUpload( Texture *t, int x0, int y0, int w, int h, GLenum fmt, GLe
 	src += (size_t)s_skipPixels * sbpp + s_skipRows * srow + s_skipImages * simage;
 	if ( x0 + w > t->mipW[level] ) w = t->mipW[level] - x0;
 	if ( w <= 0 ) return;
+	TexWriter out( t );
 	for ( int z = 0; z < d && z0 + z < t->Slices( level ); z++ )
 	{
 		uint8_t *base = (uint8_t *)t->mem + t->At( level, z0 + z );
 		for ( int y = 0; y < h && y0 + y < t->mipH[level]; y++ )
-			ConvertRow( t, base + ( (size_t)( y0 + y ) * t->mipPitch[level] + x0 ) * t->bpe, src + z * simage + y * srow, w, fmt, type );
+			ConvertRow( t, out.Row( base + ( (size_t)( y0 + y ) * t->mipPitch[level] + x0 ) * t->bpe, (size_t)w * t->bpe ), src + z * simage + y * srow, w, fmt, type );
 	}
 }
 
@@ -1183,6 +1231,7 @@ static Texture Attached( const Attachment &a )
 {
 	Texture none;
 	Texture *t = !a.name ? NULL : a.rb ? ( s_rbs.count( a.name ) ? s_rbs[a.name] : NULL ) : TexOf( a.name );
+	if ( t ) t->usedFrame = s_frameNo;
 	return t ? LevelView( t, a.level, a.slice ) : none;
 }
 
@@ -1501,6 +1550,7 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 			Texture *t = TexOf( s_bound[kind][unit & 31] );
 			// незагруженная текстура по правилам GL чёрная; у готовых шейдеров PS4GL — белая
 			if ( !t || !t->mem ) t = sh->tableReg < 0 && !units ? &s_whiteTex : &s_blackTex[kind];
+			t->usedFrame = s_frameNo;
 			if ( type == 0x00 ) { TSharp( v, t ); n = 8; }
 			else
 			{
@@ -2275,6 +2325,7 @@ static bool TexGrow( Texture *t )
 	if ( t->levels > 1 || t->depth || t->fixedSize || !t->mem ) return t->levels > 1;
 	const int full = FullChain( t->w, t->h, t->deep );
 	if ( full < 2 ) return false;
+	if ( t->usedFrame >= s_frameNo - 1 && CmdRoom( 1024 ) ) SubmitAndWait();	// уровень 0 могла ещё не дорисовать видеокарта
 	Texture old = *t;
 	t->mem = NULL;
 	if ( !TexAlloc( t, old.w, old.h, old.layers, old.deep, full ) ) { *t = old; return false; }
@@ -2308,6 +2359,7 @@ static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, cons
 	int dPitch = t->mipPitch[level], dW = t->mipW[level], dH = t->mipH[level];
 	int bw = ( w + 3 ) / 4, bh = ( h + 3 ) / 4, bb = BlockBytes( kind );
 	std::vector<uint8_t> rows( (size_t)bw * 4 * 4 * 4 );
+	TexWriter out( t );
 	for ( int by = 0; by < bh; by++ )
 	{
 		if ( (size_t)( by + 1 ) * bw * bb > size ) break;
@@ -2324,7 +2376,7 @@ static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, cons
 			int cw = w;
 			if ( x0 + cw > dW ) cw = dW - x0;
 			if ( cw <= 0 ) break;
-			memcpy( dstBase + ( (size_t)y * dPitch + x0 ) * 4, &rows[(size_t)yy * bw * 4 * 4], (size_t)cw * 4 );
+			memcpy( out.Row( dstBase + ( (size_t)y * dPitch + x0 ) * 4, (size_t)cw * 4 ), &rows[(size_t)yy * bw * 4 * 4], (size_t)cw * 4 );
 		}
 	}
 }
@@ -2388,18 +2440,42 @@ void glCompressedTexSubImage3D( GLenum target, GLint level, GLint x, GLint y, GL
 	for ( int i = 0; i < d; i++ ) DecodeInto( t, kind, x, y, w, h, src + one * i, one, level, z + i );
 	t->filled |= 1u << level;
 }
-// через память процессора: верно, но с ожиданием видеокарты
-void glReadPixels( GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, void *px );
+// RoStation: копия из цели чтения в текстуру, видеокартой и на своём месте среди рисований.
+// Форматы могут быть любыми, у которых есть цель рендера; глубина — только целиком.
 void glCopyTexSubImage2D( GLenum target, GLint level, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h )
 {
+	int face = 0;
+	KindOf( target, &face );
 	Texture *t = BoundTex( target );
-	if ( !t || !t->mem || t->block != 1 || t->depth || t->dfmt != 10 ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( !t || !t->mem ) { GlError( GL_INVALID_OPERATION ); return; }
 	if ( level < 0 || xo < 0 || yo < 0 || w < 0 || h < 0 ) { GlError( GL_INVALID_VALUE ); return; }
 	if ( level >= t->levels ) return;
 	if ( xo + w > t->mipW[level] || yo + h > t->mipH[level] ) { GlError( GL_INVALID_VALUE ); return; }
 	if ( !w || !h ) return;
 	Target rt;
 	if ( !GetTarget( s_readFbo, rt ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
+	if ( !CmdRoom( 1024 ) ) return;
+	if ( t->depth )
+	{
+		if ( !rt.depth || rt.dpitch != t->pitch || rt.drows < t->mipH[0] || rt.w != t->w || rt.h != t->h || x || y || xo || yo || w != t->w || h != t->h || level )
+		{
+			static int s_said;
+			if ( s_said++ < 5 ) ps4glLog( "ps4gl: copying a part of a depth buffer is not supported (%dx%d of %dx%d into %dx%d)", w, h, rt.w, rt.h, t->w, t->h );
+			GlError( GL_INVALID_OPERATION );
+			return;
+		}
+		FlushCaches();
+		const size_t bytes = (size_t)t->pitch * ( ( t->mipH[0] + 7 ) & ~7 ) * t->bpe;
+		for ( size_t o = 0; o < bytes; o += 1024 * 1024 )
+		{
+			const uint64_t a = (uint64_t)(uintptr_t)rt.depth + o, b = (uint64_t)(uintptr_t)t->mem + o;
+			*s_cmd++ = 0xC0055000u; *s_cmd++ = 1u << 31;
+			*s_cmd++ = (uint32_t)a; *s_cmd++ = (uint32_t)( a >> 32 ); *s_cmd++ = (uint32_t)b; *s_cmd++ = (uint32_t)( b >> 32 );
+			*s_cmd++ = (uint32_t)( bytes - o < 1024 * 1024 ? bytes - o : 1024 * 1024 );
+		}
+		t->usedFrame = s_frameNo; s_fbChanged = true;
+		return;
+	}
 	// пиксели за краем цели не определены: не трогаем их
 	const int aw = rt.w / rt.scale, ah = rt.h / rt.scale;
 	if ( x < 0 ) { xo -= x; w += x; x = 0; }
@@ -2407,22 +2483,29 @@ void glCopyTexSubImage2D( GLenum target, GLint level, GLint xo, GLint yo, GLint 
 	if ( x + w > aw ) w = aw - x;
 	if ( y + h > ah ) h = ah - y;
 	if ( w <= 0 || h <= 0 ) return;
-	std::vector<uint8_t> px( (size_t)w * h * 4 );
-	const GLenum before = s_glError;
-	const GLuint pack = s_boundBuffer[2], unpack = s_boundBuffer[3];
-	const int pa = s_packAlign, ua = (int)s_unpackAlign;
-	s_glError = 0; s_boundBuffer[2] = s_boundBuffer[3] = 0; s_packAlign = 4; s_unpackAlign = 4;
-	GLint row[5] = { s_unpackRow, s_unpackImage, s_skipPixels, s_skipRows, s_skipImages };
-	s_unpackRow = s_unpackImage = s_skipPixels = s_skipRows = s_skipImages = 0;
-	glReadPixels( x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data() );
-	if ( !s_glError )
+	Texture src;
+	if ( s_readFbo )
 	{
-		TexUpload( t, xo, yo, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data(), level );
-		if ( level > 0 && !xo && !yo && w == t->mipW[level] && h == t->mipH[level] ) t->filled |= 1u << level;
+		const Fbo &f = s_fbos[s_readFbo];
+		if ( f.read >= 0 ) src = Attached( f.color[f.read] );
 	}
-	s_boundBuffer[2] = pack; s_boundBuffer[3] = unpack; s_packAlign = pa; s_unpackAlign = ua;
-	s_unpackRow = row[0]; s_unpackImage = row[1]; s_skipPixels = row[2]; s_skipRows = row[3]; s_skipImages = row[4];
-	if ( before ) s_glError = before;
+	else if ( s_pbuffer && s_pbuffer->mem ) src = LevelView( s_pbuffer, 0, 0 );
+	else
+	{
+		src.w = rt.w; src.h = rt.h; src.pitch = rt.pitch; src.rows = rt.rows; src.mem = rt.color;
+		src.sel = rt.swap ? SEL_BGRA : SEL_RGBA; src.bgra = rt.swap;
+	}
+	const Texture to = LevelView( t, level, face );
+	if ( !src.mem || !to.mem || !to.cbFormat ) { GlError( GL_INVALID_OPERATION ); return; }
+	Target g;
+	g.color = to.mem; g.pitch = to.pitch; g.w = to.w; g.h = to.h; g.rows = to.rows;
+	g.cbFormat = to.cbFormat; g.cbNumber = to.cbNumber; g.swap = to.bgra ? 1 : 0;
+	const int k = rt.scale, y0 = rt.flipY ? rt.h - y * k : y * k, y1 = rt.flipY ? rt.h - ( y + h ) * k : ( y + h ) * k;
+	BlitTexture( &src, g, x * k, y0, ( x + w ) * k, y1, xo, yo, xo + w, yo + h, GL_NEAREST );
+	memset( s_ctxValid, 0, sizeof( s_ctxValid ) );
+	s_fbChanged = true;
+	t->usedFrame = s_frameNo;
+	if ( level > 0 && !xo && !yo && w == t->mipW[level] && h == t->mipH[level] ) t->filled |= 1u << level;
 }
 void glCopyBufferSubData( GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr size )
 {
@@ -3135,6 +3218,7 @@ void glGenerateMipmap( GLenum target )
 		if ( s_said++ < 1 ) ps4glLog( "ps4gl: glGenerateMipmap of a 3D texture is not supported" );
 		return;
 	}
+	t->usedFrame = s_frameNo;
 	// видеокартой: каждый уровень — уменьшенный вдвое перенос предыдущего
 	for ( int l = 1; l < t->levels; l++ )
 	{
@@ -3216,10 +3300,10 @@ void ps4glGrab( uint8_t *bgr )
 {
 	const uint32_t *fb = s_fb[( s_fbIdx + 1 ) % 3];
 	std::vector<uint32_t> row( SCREEN_W );
-	for ( int y = 0; y < SCREEN_H / 4; y++ )
+	for ( int y = 0; y < SCREEN_H / 2; y++ )
 	{
-		memcpy( row.data(), fb + (size_t)( SCREEN_H - 1 - y * 4 ) * SCREEN_W, (size_t)SCREEN_W * 4 );
-		for ( int x = 0; x < SCREEN_W / 4; x++, bgr += 3 ) memcpy( bgr, &row[x * 4], 3 );
+		memcpy( row.data(), fb + (size_t)( SCREEN_H - 1 - y * 2 ) * SCREEN_W, (size_t)SCREEN_W * 4 );
+		for ( int x = 0; x < SCREEN_W / 2; x++, bgr += 3 ) memcpy( bgr, &row[x * 2], 3 );
 	}
 }
 // RoStation: проверка в эмуляторе — всё, кроме самой отправки видеокарте.

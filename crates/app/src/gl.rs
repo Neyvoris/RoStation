@@ -659,6 +659,34 @@ pub unsafe fn check_es3() -> (usize, alloc::vec::Vec<String>) {
         glDeleteBuffers(2, [quad, each].as_ptr());
     });
 
+    crate::orbis::log("graphics step: changing a texture in use");
+    let t = new(TEX2D, false);
+    glTexStorage2D(TEX2D, 1, 0x8058, 8, 8);
+    glTexSubImage2D(TEX2D, 0, 0, 0, 8, 8, RGBA, 0x1401, flat(R, 64).as_ptr().cast());
+    shade!("changing a texture in use", c"#version 300 es\nprecision highp float;\nuniform sampler2D t;\nin vec2 uv;\nout vec4 o;\nvoid main() { o = texture(t, uv); }\n", VS, |p| {
+        glBindTexture(TEX2D, t);
+        glEnable(0x0C11);
+        glScissor(0, 0, 16, 32); draw(p);
+        glTexSubImage2D(TEX2D, 0, 4, 0, 4, 8, RGBA, 0x1401, flat(G, 32).as_ptr().cast());
+        glScissor(16, 0, 16, 32); draw(p);
+        glDisable(0x0C11);
+        want!("changing a texture in use", [read(4, 9), read(12, 9), read(28, 9)], [R, R, G]);
+        glScissor(0, 0, 16, 32); draw(p);
+        want!("a texture after a change", [read(4, 9), read(28, 9)], [R, G]);
+    });
+
+    crate::orbis::log("graphics step: copying the picture into a texture");
+    let copy = new(TEX2D, false);
+    glTexStorage2D(TEX2D, 1, 0x8059, N, N); // RGB10_A2, as the client uses
+    shade!("copying the picture into a texture", c"#version 300 es\nprecision highp float;\nuniform sampler2D t;\nin vec2 uv;\nout vec4 o;\nvoid main() { o = texture(t, uv); }\n", VS, |p| {
+        glClearColor(0.0, 0.0, 1.0, 1.0); glClear(0x4000);
+        glEnable(0x0C11); glScissor(0, 0, 8, 32); glClearColor(1.0, 0.0, 0.0, 1.0); glClear(0x4000); glDisable(0x0C11);
+        glCopyTexSubImage2D(TEX2D, 0, 0, 0, 0, 0, N, N);
+        glClearColor(0.0, 0.0, 0.0, 1.0); glClear(0x4000);
+        glBindTexture(TEX2D, copy);
+        draw(p);
+        want!("copying the picture into a texture", [read(4, 9), read(20, 9)], [R, B]);
+    });
     crate::orbis::log("graphics step: fence");
     let f = glFenceSync(0x9117, 0);
     want!("fence", { let r = glClientWaitSync(f, 1, 1_000_000_000); (r == 0x911A || r == 0x911C, read(3, 3)) }, (true, R));
