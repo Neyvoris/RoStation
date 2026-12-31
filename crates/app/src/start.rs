@@ -124,6 +124,10 @@ unsafe fn work() -> Result<(), String> {
     system::set_library(lib.base as usize, lib.span);
     LIBRARY[0].store(lib.base as usize, SeqCst);
     LIBRARY[1].store(lib.span, SeqCst);
+    match crate::memory::check_mapped_files() {
+        Ok(n) => log(&format!("mapped files: {n} checks passed")),
+        Err(e) => log(&format!("mapped files: check failed: {e}")),
+    }
     client::prepare();
     let list = lib.constructors();
     log(&format!("Roblox code: library at {:p}, {} constructors, flexible free {:?} MiB", lib.base, list.len(), orbis::flexible_memory().map(|n| n >> 20)));

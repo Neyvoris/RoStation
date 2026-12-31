@@ -199,6 +199,19 @@ Cause of the torn models: indexed draws read their indices in a small fetch shad
 
 0.11.8: such changes go into the frame's own data and the GPU puts them in place, in order with the drawings. The same holds for mapped ranges and for copies between buffers. Two new checks cover it; they need the GPU and were not run on the console yet. The log now also has the processor time per 5 s, and every step done to `UniversalApp_cache`, which is found full of zeros after each run for a reason not known yet.
 
+## 0.11.8 on the PS4 Pro and 0.11.9, 31.12.2026
+
+0.11.8 on the console: all 23 graphics checks passed. In RIVALS no whole buffer was copied any more, and the playable part ran at 19 to 33 frames a second. The logo of the game is sharp for the first time. The drawing thread was busy for only 30 to 60 % of the time and did not wait for the GPU, so something else holds the frames up. The same loaded world ran at 60 frames a second once the session had ended.
+
+`UniversalApp_cache`: the client makes the file with `posix_fallocate`, maps it shared (64,477,271 bytes), closes it at once, fills the mapping and renames the file. Nothing from the mapping reached the disk: every byte of the file is zero. The line that a registered mapping writes to the log was missing, so the mapping was dropped at an early exit without a word.
+
+0.11.9:
+
+- Every early exit there is logged, with protection, flags and the result of duplicating the file number. If the system gives no second number, the client's own one stays open until the mapping ends. A shared mapping that may not be written yet is registered too.
+- The same check of a small mapping had failed on the console before (0.11.4), but it only ran on demand. The checks of mapped files now run at every start.
+- New checks: a mapping that gets write access later; two mappings that outlive their file number, with and without a second number; 64 MiB written through a mapping with the file closed at once, read back after `msync` and after `rename` and `munmap`. All pass in the emulator. The 64 MiB check runs once per version.
+- The log lists the busiest threads and how long they waited, every 5 s.
+
 ## The limit: Roblox ends the session
 
 Seen with 0.11.4 on 31.12.2026, twice in the same place: the client joins, plays, and is disconnected about 61 s after joining, with

@@ -67,7 +67,7 @@ pub fn give(mut input: impl FnMut()) {
     OWNER.store(CLIENT, SeqCst);
     let (t0, mut last, mut seen, mut pictures) = (orbis::now_us(), orbis::now_us(), 0, 0);
     let (mut game, mut taken, mut number) = (0usize, 0usize, 0u32);
-    let (mut all, mut drawer) = (cpu_us(2), 0usize);
+    let mut drawer = 0usize;
     while !start::broken() {
         input();
         orbis::sleep_us(4000);
@@ -79,9 +79,9 @@ pub fn give(mut input: impl FnMut()) {
         if now - last < 5_000_000 { continue }
         let n = FRAMES.load(SeqCst);
         if now - t0 < 600_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }
-        let (a, d) = (cpu_us(2), DRAWER.load(SeqCst));
-        if now - t0 < 600_000_000 { log(&format!("screen: processor time {} ms in all threads, {} ms in the one that draws", a.saturating_sub(all) / 1000, d.saturating_sub(drawer) / 1000)) }
-        (all, drawer) = (a, d);
+        let d = DRAWER.load(SeqCst);
+        if now - t0 < 600_000_000 { log(&format!("screen: processor time {} ms in the thread that draws; {}", d.saturating_sub(drawer) / 1000, crate::threads::busiest())) }
+        drawer = d;
         let mut r = [0 as core::ffi::c_char; 400];
         unsafe { gl::ps4glReport(r.as_mut_ptr(), 400) }
         let r = unsafe { core::ffi::CStr::from_ptr(r.as_ptr()) }.to_string_lossy();

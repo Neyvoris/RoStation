@@ -33,6 +33,7 @@ extern "C" {
     fn sceKernelGetdents(fd: c_int, p: *mut u8, n: c_int) -> c_int;
     fn sceKernelUtimes(p: S, t: *const [c_long; 4]) -> c_int;
     fn sceKernelFcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    #[link_name = "dup"] fn k_dup(fd: c_int) -> c_int;
     #[link_name = "pipe"] fn k_pipe(fd: *mut c_int) -> c_int;
     #[link_name = "malloc"] fn c_malloc(n: usize) -> *mut u8;
     #[link_name = "fopen"] fn c_fopen(p: S, m: S) -> P;
@@ -158,7 +159,7 @@ unsafe extern "C" fn open(p: S, flags: c_int, mode: u32) -> c_int {
     *__error() = e;
     r
 }
-pub unsafe extern "C" fn close(fd: c_int) -> c_int { watch_close(fd); net::closed(fd); done(sceKernelClose(fd)) }
+pub unsafe extern "C" fn close(fd: c_int) -> c_int { watch_close(fd); net::closed(fd); if crate::memory::keep_open(fd) { return 0 } done(sceKernelClose(fd)) }
 pub unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { if let Some(r) = net::read(fd, p, n) { return r } let r = long(sceKernelRead(fd, p, n)); watch_data(fd, p, n, r, -1, false); net::moved(fd, false, r); net::touched(fd, false); r }
 pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(write_all(fd, p, n)); watch_data(fd, p, n, r, -1, true); net::moved(fd, true, r); net::touched(fd, true); r }
 /// Large writes go in parts. The 62 MiB patch cache arrived as zeros, and the log shall tell whether it was given as zeros.
@@ -372,7 +373,7 @@ unsafe extern "C" fn fopen(p: S, m: S) -> P {
     f
 }
 unsafe extern "C" fn fdopen(fd: c_int, m: S) -> P { let f = c_fdopen(fd, m); if f.is_null() { translate() } f }
-unsafe extern "C" fn fclose(f: P) -> c_int { if is_std(f) { 0 } else { watch_close(c_fileno(f)); c_fclose(f) } }
+unsafe extern "C" fn fclose(f: P) -> c_int { if is_std(f) { 0 } else { watch_close(c_fileno(f)); if crate::memory::keep_open(c_fileno(f)) { return c_fflush(f) } c_fclose(f) } }
 unsafe extern "C" fn fflush(f: P) -> c_int { if is_std(f) { 0 } else { let r = c_fflush(f); if r != 0 { translate() } r } }
 unsafe extern "C" fn fread(p: P, s: usize, n: usize, f: P) -> usize { if is_std(f) { 0 } else { let r = c_fread(p, s, n, f); watch_data(c_fileno(f), p, s * n, (r * s) as isize, -1, false); r } }
 unsafe extern "C" fn fread_chk(p: P, s: usize, n: usize, f: P, cap: usize) -> usize { fits(s.saturating_mul(n), cap); fread(p, s, n, f) }
@@ -451,6 +452,92 @@ pub fn drop_empty_caches() {
             orbis::log(&format!("client: the cache {n} is full of zeros, removed: {done}"));
         }
     }
+}
+
+/// Whether the client may write to `fd`.
+pub unsafe fn writable(fd: c_int) -> bool { let r = sceKernelFcntl(fd, 3, 0usize); r >= 0 && r & 3 == 2 }
+/// A second number for an open file, or the error of the last way tried.
+static NO_SECOND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub unsafe fn second(fd: c_int) -> c_int {
+    if NO_SECOND.load(Relaxed) { return -1 }
+    let e = *__error();
+    let mut r = k_dup(fd);
+    if r < 0 {
+        let first = *__error();
+        r = sceKernelFcntl(fd, 0, 0usize); // F_DUPFD
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        if SAID.fetch_add(1, Relaxed) < 3 { orbis::log(&format!("files: dup({fd}) failed with {first}, fcntl gave {r:#x}")) }
+    }
+    // A number that does not lead to the same file is of no use.
+    if r >= 0 && identity(r).map(|i| i.0) != identity(fd).map(|i| i.0) { orbis::log(&format!("files: the second number {r} for {fd} is not the same file")); sceKernelClose(r); r = -1 }
+    *__error() = e;
+    r
+}
+/// Two mappings of a file that is closed at once, with a second number for it and without one.
+pub unsafe fn closed_mapping_works(map: impl Fn(usize, c_int) -> usize, unmap: impl Fn(usize, usize) -> bool) -> bool {
+    const N: usize = 2 << 14;
+    let name = c"/mapped.bin".as_ptr();
+    let mut ok = true;
+    for alone in [false, true] {
+        NO_SECOND.store(alone, Relaxed);
+        let fd = open(name, 0x40 | 0x200 | 2, 0o644);
+        ok &= fd >= 0 && ftruncate(fd, N as i64) == 0;
+        let (p, q) = (map(N, fd), map(N, fd));
+        NO_SECOND.store(false, Relaxed);
+        ok &= close(fd) == 0;
+        if p == usize::MAX || q == usize::MAX { return false }
+        *(p as *mut u8) = 3;
+        ok &= unmap(p, N);
+        *(q as *mut u8).add(20_000) = 4;
+        ok &= unmap(q, N);
+        let two = open(name, 0, 0);
+        for (at, v) in [(0, 3u8), (20_000, 4)] { let mut b = 0u8; ok &= pread(two, (&raw mut b).cast(), 1, at) == 1 && b == v }
+        // Nothing stays open: the number is free again.
+        ok &= close(two) == 0 && identity(fd).is_none();
+        remove(name);
+    }
+    ok
+}
+/// As the client writes its patch cache: 64 MiB, mapped, the file closed at once, filled, then renamed.
+/// Once for each version, because it writes 64 MiB to the disk.
+pub unsafe fn large_mapping_works(map: impl Fn(usize, c_int) -> usize, sync: impl Fn(usize, usize) -> bool, unmap: impl Fn(usize, usize) -> bool) -> bool {
+    const N: usize = 64 << 20;
+    const WORDS: usize = N / 8;
+    let mark = concat!("/mapped-64-", env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast();
+    if access(mark, 0) == 0 { return true }
+    let (a, b) = (c"/mapped-64.tmp".as_ptr(), c"/mapped-64.bin".as_ptr());
+    let value = |i: usize, k: u64| (i as u64 + k).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    // The first word that is wrong in the file, read as any other program would.
+    let wrong = |p: S, k: u64| {
+        let fd = open(p, 0, 0);
+        if fd < 0 { return Some(usize::MAX) }
+        let mut part = alloc::vec![0u64; 1 << 17];
+        let mut bad = None;
+        for at in (0..WORDS).step_by(part.len()) {
+            if long(k_pread(fd, part.as_mut_ptr().cast(), part.len() * 8, at as i64 * 8)) != part.len() as isize * 8 { bad = Some(at); break }
+            if let Some(i) = part.iter().enumerate().position(|(i, v)| *v != value(at + i, k)) { bad = Some(at + i); break }
+        }
+        close(fd);
+        bad
+    };
+    let t = orbis::now_us();
+    let fd = open(a, 0x40 | 0x200 | 2, 0o644);
+    if fd < 0 || fallocate(fd, 0, N as i64) != 0 { close(fd); remove(a); return false }
+    let p = map(N, fd);
+    close(fd);
+    if p == usize::MAX { remove(a); return false }
+    let fill = |k| for i in 0..WORDS { *(p as *mut u64).add(i) = value(i, k) };
+    fill(0);
+    let synced = sync(p, N) && wrong(a, 0).is_none();
+    fill(1);
+    let renamed = rename(a, b) == 0;
+    let ended = unmap(p, N);
+    let after = wrong(b, 1);
+    remove(a); remove(b);
+    let ok = synced && renamed && ended && after.is_none();
+    orbis::log(&format!("files: 64 MiB through a mapping: after msync {synced}, rename {renamed}, munmap {ended}, first wrong word at the end {after:?}, {} ms", (orbis::now_us() - t) / 1000));
+    if ok { let m = open(mark, 0x40 | 1, 0o644); if m >= 0 { close(m); } }
+    ok
 }
 
 /// Changes in a mapping reach the file: before it is opened again, from the thread, and at the end; an

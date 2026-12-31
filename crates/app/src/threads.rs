@@ -124,6 +124,39 @@ pub unsafe extern "C" fn mutex_unlock(m: P) -> c_int { code(scePthreadMutexUnloc
 unsafe extern "C" fn attr_zero(a: *mut c_long) -> c_int { *a = 0; 0 }
 unsafe extern "C" fn mutexattr_settype(a: *mut c_long, t: c_int) -> c_int { if !(0..=2).contains(&t) { return EINVAL } *a = *a & !3 | t as c_long; 0 }
 
+/// What each thread does with its time, for the log. A thread writes its own processor time down whenever it
+/// is about to wait, so nothing has to look into other threads.
+struct Use { id: AtomicUsize, cpu: AtomicUsize, waited: AtomicUsize, seen: AtomicUsize, seen_wait: AtomicUsize, name: [AtomicUsize; 2] }
+static USES: [Use; 256] = [const { Use { id: AtomicUsize::new(0), cpu: AtomicUsize::new(0), waited: AtomicUsize::new(0), seen: AtomicUsize::new(0), seen_wait: AtomicUsize::new(0), name: [const { AtomicUsize::new(0) }; 2] } }; 256];
+fn own_use(id: usize) -> Option<&'static Use> {
+    let first = (id >> 4).wrapping_mul(0x9e37_79b9) >> 8;
+    (0..16).map(|i| &USES[(first + i) & 255]).find(|u| match u.id.load(Relaxed) { 0 => u.id.compare_exchange(0, id, Relaxed, Relaxed).is_ok(), o => o == id } || u.id.load(Relaxed) == id)
+}
+/// Before a wait. Gives the time for `paused`.
+pub fn pausing() -> u64 {
+    let Some(u) = own_use(unsafe { scePthreadSelf() } as usize) else { return 0 };
+    let mut t = [0; 2];
+    if unsafe { crate::bionic::clock_gettime(3, &mut t) } == 0 { u.cpu.store(t[0] as usize * 1_000_000 + t[1] as usize / 1000, Relaxed) }
+    crate::orbis::now_us()
+}
+fn paused(from: u64) {
+    if from == 0 { return }
+    if let Some(u) = own_use(unsafe { scePthreadSelf() } as usize) { u.waited.fetch_add((crate::orbis::now_us() - from) as usize, Relaxed); }
+}
+/// The busiest threads since the last call: processor time and time in waits, in ms.
+pub fn busiest() -> String {
+    let mut all: alloc::vec::Vec<(usize, usize, String)> = USES.iter().filter(|u| u.id.load(Relaxed) != 0).map(|u| {
+        let (cpu, wait) = (u.cpu.load(Relaxed), u.waited.load(Relaxed));
+        let name: alloc::vec::Vec<u8> = u.name.iter().flat_map(|n| n.load(Relaxed).to_le_bytes()).take_while(|b| *b != 0).collect();
+        (cpu.saturating_sub(u.seen.swap(cpu, Relaxed)), wait.saturating_sub(u.seen_wait.swap(wait, Relaxed)), String::from_utf8_lossy(&name).into_owned())
+    }).collect();
+    let (count, total) = (all.len(), all.iter().map(|a| a.0).sum::<usize>());
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut s = format!("{count} threads used {} ms:", total / 1000);
+    for (c, w, n) in all.iter().take(10).filter(|a| a.0 > 20_000) { s += &format!(" [{n}] {}, waited {};", c / 1000, w / 1000) }
+    s
+}
+
 // Condition variables. The first word is 2 when deadlines are on the monotonic clock.
 unsafe fn make_cond(_w: u32, out: *mut usize) -> c_int { scePthreadCondInit(out, ptr::null(), NAME) }
 unsafe fn cond(c: P) -> Result<Obj, c_int> { obj(c, make_cond, scePthreadCondDestroy) }
@@ -136,7 +169,7 @@ unsafe extern "C" fn condattr_setclock(a: *mut c_long, id: c_int) -> c_int { if 
 unsafe extern "C" fn cond_destroy(c: P) -> c_int { destroy(c, scePthreadCondDestroy) }
 unsafe extern "C" fn cond_signal(c: P) -> c_int { code(scePthreadCondSignal(ok!(cond(c)))) }
 pub unsafe extern "C" fn cond_broadcast(c: P) -> c_int { code(scePthreadCondBroadcast(ok!(cond(c)))) }
-pub unsafe extern "C" fn cond_wait(c: P, m: P) -> c_int { code(scePthreadCondWait(ok!(cond(c)), ok!(mutex(m)))) }
+pub unsafe extern "C" fn cond_wait(c: P, m: P) -> c_int { let t = pausing(); let r = code(scePthreadCondWait(ok!(cond(c)), ok!(mutex(m)))); paused(t); r }
 pub unsafe extern "C" fn cond_timedwait(c: P, m: P, t: *const [c_long; 2]) -> c_int {
     let [s, ns] = *t;
     if !(0..1_000_000_000).contains(&ns) { return EINVAL }
@@ -144,7 +177,10 @@ pub unsafe extern "C" fn cond_timedwait(c: P, m: P, t: *const [c_long; 2]) -> c_
     crate::bionic::clock_gettime((word(c).load(Relaxed) & 2 != 0) as c_int, &mut now);
     let left = (s as i128 - now[0] as i128) * 1_000_000 + (ns as i128 - now[1] as i128 + 999) / 1000;
     // Longer waits end early and look like a wake-up without a reason, which callers must expect.
-    code(scePthreadCondTimedwait(ok!(cond(c)), ok!(mutex(m)), left.clamp(1, 1 << 31) as u32))
+    let t = pausing();
+    let r = code(scePthreadCondTimedwait(ok!(cond(c)), ok!(mutex(m)), left.clamp(1, 1 << 31) as u32));
+    paused(t);
+    r
 }
 
 unsafe fn make_rwlock(_w: u32, out: *mut usize) -> c_int { scePthreadRwlockInit(out, ptr::null(), NAME) }
@@ -209,7 +245,13 @@ unsafe extern "C" fn join(t: P, r: *mut P) -> c_int { code(scePthreadJoin(t, r))
 unsafe extern "C" fn detach(t: P) -> c_int { code(scePthreadDetach(t)) }
 extern "C" fn equal(a: P, b: P) -> c_int { (a == b) as c_int }
 unsafe extern "C" fn getattr_np(t: P, a: P) -> c_int { let r = scePthreadAttrInit(a); code(if r < 0 { r } else { scePthreadAttrGet(t, a) }) }
-pub unsafe extern "C" fn setname(t: P, n: *const c_char) -> c_int { if CStr::from_ptr(n).count_bytes() > 15 { 34 } else { code(scePthreadRename(t, n)) } }
+fn note_name(t: P, n: &[u8]) {
+    let Some(u) = own_use(t as usize) else { return };
+    let mut b = [0u8; 16];
+    b[..n.len()].copy_from_slice(n);
+    for (i, w) in u.name.iter().enumerate() { w.store(usize::from_le_bytes(b[i * 8..][..8].try_into().unwrap_or_default()), Relaxed) }
+}
+pub unsafe extern "C" fn setname(t: P, n: *const c_char) -> c_int { if CStr::from_ptr(n).count_bytes() > 15 { 34 } else { note_name(t, CStr::from_ptr(n).to_bytes()); code(scePthreadRename(t, n)) } }
 
 // An Android app runs with ordinary scheduling, priority 0, and may not ask for more.
 unsafe extern "C" fn getsched(_t: P, policy: *mut c_int, p: *mut c_int) -> c_int { *policy = 0; *p = 0; 0 }
@@ -220,7 +262,7 @@ extern "C" fn sched_min(p: c_int) -> c_int { match p { 1 | 2 => 1, 0 | 3 | 5 => 
 unsafe extern "C" fn sched_getparam(_pid: c_int, p: *mut c_int) -> c_int { *p = 0; 0 }
 extern "C" fn sched_getscheduler(_pid: c_int) -> c_int { 0 }
 unsafe extern "C" fn sched_setscheduler(_pid: c_int, policy: c_int, p: *const c_int) -> c_int { posix(setsched(ptr::null_mut(), policy, p)) }
-unsafe extern "C" fn sched_yield() -> c_int { scePthreadYield(); 0 }
+unsafe extern "C" fn sched_yield() -> c_int { pausing(); scePthreadYield(); 0 }
 
 // Keys have the top bit set, as on Android, so 0 is never a key.
 const KEY: u32 = 1 << 31;
@@ -331,6 +373,7 @@ pub fn selftest() -> Result<usize, String> {
         let (mut a, mut low, mut n) = ([0u64; 7], ptr::null_mut(), 0);
         let a: P = a.as_mut_ptr().cast();
         let here = &raw const n as usize;
+        want!("the report of busy threads", { let from = crate::orbis::now_us(); while crate::orbis::now_us() - from < 40_000 {} setname(scePthreadSelf(), c"checking".as_ptr()); pausing(); let s = busiest(); crate::orbis::log(&s); s.contains("[checking]") });
         want!("pthread_getattr_np", getattr_np(scePthreadSelf(), a) == 0 && attr_getstack(a, &mut low, &mut n) == 0 && (low as usize..low as usize + n).contains(&here));
         attr_destroy(a);
     }
