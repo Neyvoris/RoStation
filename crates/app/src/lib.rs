@@ -133,6 +133,36 @@ fn start_guest() -> Result<Activity, String> {
     unsafe { lib.init(); Ok(Activity::start(entry, c"/data/rostation")) }
 }
 
+/// Does the unmodified client library fit into this process? It is read, mapped and relocated,
+/// then removed again. None of its code runs, its constructors included.
+fn client_test() -> Result<String, String> {
+    use core::cell::RefCell;
+    extern "C" fn absent() -> ! { log("a missing function was called"); loop { orbis::sleep_us(1_000_000) } }
+    let t0 = orbis::now_us();
+    log("client library: reading");
+    let (file, n, len) = orbis::map_file(c"/data/rostation/client/libroblox.so")?;
+    let t1 = orbis::now_us();
+    let r = (|| {
+        let img = Image::parse(unsafe { core::slice::from_raw_parts(file, n) }).map_err(|e| format!("{e:?}"))?;
+        let imports = img.imports().map_err(|e| format!("{e:?}"))?;
+        let missing = RefCell::new(Vec::<String>::new());
+        for s in &imports { if !s.weak && android_runtime::resolve(&s.name).is_none() { missing.borrow_mut().push(s.name.clone()) } }
+        log(&format!("client library: {} MiB, {} imports, {} not provided yet", n >> 20, imports.len(), missing.borrow().len()));
+        log("client library: mapping (if this is the last line, it did not fit)");
+        let lib = unsafe { img.load(&mut orbis::Mem, &|n| android_runtime::resolve(n).or(Some(absent as *const () as usize))) }.map_err(|e| format!("{e:?}"))?;
+        let t2 = orbis::now_us();
+        // Read one byte of every page: all of it must be there.
+        let sum = (0..lib.span).step_by(0x4000).fold(0u32, |a, i| a.wrapping_add(unsafe { lib.base.add(i).read_volatile() } as u32));
+        log(&format!("client library: mapped at {:p}, page checksum {sum:#x}, flexible free {:?} MiB", lib.base, orbis::flexible_memory().map(|n| n >> 20)));
+        let s = format!("{} MiB mapped, {} relocations, read {} ms, load {} ms; {} of {} functions missing, not started",
+            lib.span >> 20, lib.relocations, (t1 - t0) / 1000, (t2 - t1) / 1000, missing.borrow().len(), imports.len());
+        unsafe { orbis::Mem.unmap(lib.base, lib.span) }
+        Ok(s)
+    })();
+    unsafe { orbis::Mem.unmap(file, len) }
+    r
+}
+
 #[derive(Default)]
 struct Frames { count: u32, sum: u64, worst: u64, slow: u32, last: u64, cpu: u64 }
 impl Frames {
@@ -235,6 +265,7 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
         core::ptr::null_mut()
     }
     big_stack(compile, core::ptr::null_mut());
+    log(&format!("selftest: client library {:?}", client_test()));
     log(&format!("selftest: exec memory {:?}", exec_test(0x4000)));
     match start_guest() {
         Ok(mut a) => {
@@ -292,6 +323,7 @@ pub extern "C" fn main() -> i32 {
     let mut android = String::from("not tested: press TRIANGLE");
     let mut gates: Vec<String> = Vec::new();
     let (mut live, mut live_on): (Option<gl::Live>, bool) = (None, false);
+    let mut client = String::from("not tested: press CIRCLE");
     let mut shaders = String::from("not tested: press SQUARE");
     loop {
         let t0 = orbis::now_us();
@@ -320,6 +352,12 @@ pub extern "C" fn main() -> i32 {
             }
             live_on = !live_on && live.is_some();
             if live_on { log("drawing with the new shaders (if this is the last line, the GPU refused them)") }
+            frames = Frames::default();
+            n = 0;
+        }
+        if pressed & 0x2000 != 0 { // CIRCLE
+            client = client_test().unwrap_or_else(|e| format!("failed: {e}"));
+            log(&format!("client library: {client}"));
             frames = Frames::default();
             n = 0;
         }
@@ -366,9 +404,13 @@ pub extern "C" fn main() -> i32 {
             });
             l.push(format!("Shaders: {shaders}{}", if live_on { ", in use" } else { "" }));
             l.push(format!("Android: {android}"));
+            // The panel is 63 characters wide.
+            let c: Vec<char> = format!("Client library: {client}").chars().collect();
+            l.extend(c.chunks(62).map(|c| c.iter().collect::<String>()));
             l.extend(gates.iter().cloned());
             l.push(String::new());
             l.push("SQUARE: shaders compiled on the console, on and off".into());
+            l.push("CIRCLE: load the Roblox client library, without starting it".into());
             l.push("sticks: camera   TRIANGLE: Android library test".into());
             l.push("in the test: left stick, X changes colour, OPTIONS returns".into());
             l.push("log: /data/rostation/log.txt".into());

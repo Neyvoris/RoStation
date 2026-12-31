@@ -46,6 +46,7 @@ struct Dynamic {
     symtab: usize, strtab: usize, strsz: usize,
     rela: usize, relasz: usize, jmprel: usize, pltrelsz: usize,
     relr: usize, relrsz: usize,
+    aps2: usize, aps2sz: usize,
     hash: usize, gnu_hash: usize,
     init: usize, init_array: usize, init_arraysz: usize,
     needed: Vec<usize>, soname: Option<usize>,
@@ -117,8 +118,10 @@ impl<'a> Image<'a> {
                 35 | 0x6fffe001 => d.relrsz = val,
                 36 | 0x6fffe000 => d.relr = val,
                 0x6ffffef5 => d.gnu_hash = val,
-                // Android packed relocations (APS2). Not implemented yet: say so.
-                0x6000000f | 0x60000011 => return Err(Error::Unsupported { what: "APS2 packed relocations, tag", value: tag }),
+                0x60000011 => d.aps2 = val,
+                0x60000012 => d.aps2sz = val,
+                // DT_ANDROID_REL: x86-64 only uses the form with addends.
+                0x6000000f => return Err(Error::Unsupported { what: "packed relocations without addends, tag", value: tag }),
                 _ => {}
             }
         }
@@ -178,7 +181,7 @@ impl<'a> Image<'a> {
 
     fn relas(&self) -> Result<Vec<Rela>, Error> {
         let d = &self.dynamic;
-        let mut out = Vec::new();
+        let mut out = self.aps2()?;
         for (va, size) in [(d.rela, d.relasz), (d.jmprel, d.pltrelsz)] {
             if va == 0 || size == 0 { continue; }
             let o = self.file_off(va)?;
@@ -186,6 +189,50 @@ impl<'a> Image<'a> {
                 let p = o + i * 24;
                 let info = r64(self.data, p + 8)?;
                 out.push(Rela { off: r64(self.data, p)? as usize, ty: info as u32, sym: (info >> 32) as usize, addend: r64(self.data, p + 16)? as i64 });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Android's packed relocations: "APS2", then signed LEB128 numbers in groups.
+    fn aps2(&self) -> Result<Vec<Rela>, Error> {
+        const BAD: Error = Error::Truncated("packed relocations");
+        let d = &self.dynamic;
+        let mut out = Vec::new();
+        if d.aps2 == 0 { return Ok(out); }
+        let o = self.file_off(d.aps2)?;
+        let t = self.data.get(o..o.checked_add(d.aps2sz).ok_or(BAD)?).ok_or(BAD)?;
+        if t.get(..4) != Some(b"APS2") { return Err(BAD); }
+        let mut at = 4;
+        let mut num = || -> Result<i64, Error> {
+            let (mut v, mut shift) = (0i64, 0);
+            loop {
+                let b = *t.get(at).ok_or(BAD)?;
+                at += 1;
+                if shift < 64 { v |= ((b & 0x7f) as i64) << shift; }
+                shift += 7;
+                if b & 0x80 == 0 {
+                    if shift < 64 && b & 0x40 != 0 { v |= -1i64 << shift; }
+                    return Ok(v);
+                }
+            }
+        };
+        let total = num()? as usize;
+        let mut off = num()? as usize;
+        let (mut info, mut addend) = (0u64, 0i64);
+        while out.len() < total {
+            let (n, flags) = (num()? as usize, num()?);
+            if n == 0 || n > total - out.len() { return Err(BAD); }
+            let (same_info, same_delta, same_addend, has_addend) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0, flags & 8 != 0);
+            let delta = if same_delta { num()? } else { 0 };
+            if same_info { info = num()? as u64; }
+            if has_addend && same_addend { addend = addend.wrapping_add(num()?); }
+            if !has_addend { addend = 0; }
+            for _ in 0..n {
+                off = off.wrapping_add(if same_delta { delta } else { num()? } as usize);
+                if !same_info { info = num()? as u64; }
+                if has_addend && !same_addend { addend = addend.wrapping_add(num()?); }
+                out.push(Rela { off, ty: info as u32, sym: (info >> 32) as usize, addend });
             }
         }
         Ok(out)
@@ -242,6 +289,7 @@ impl<'a> Image<'a> {
         for s in &self.segs {
             core::ptr::copy_nonoverlapping(self.data[s.off..].as_ptr(), base.add(s.vaddr), s.filesz);
         }
+        let relr_count = relr.len();
         for a in relr {
             let p = base.add(a) as *mut u64;
             p.write_unaligned(p.read_unaligned().wrapping_add(base as u64));
@@ -262,14 +310,15 @@ impl<'a> Image<'a> {
             let prot = match rights[start] & 7 { f if f & 1 != 0 => Prot::RX, f if f & 2 != 0 => Prot::RW, _ => Prot::R };
             mem.protect(base.add(start * PAGE), (i - start) * PAGE, prot).map_err(|code| Error::Memory { op: "protect", code })?;
         }
+        let relocations = relas.len() + relr_count;
         let exports = self.symbols()?.into_iter().filter(|s| s.defined).map(|s| (s.name, s.value)).collect();
         let d = &self.dynamic;
-        Ok(Library { base, span, exports, init: d.init, init_array: d.init_array, init_count: d.init_arraysz / 8 })
+        Ok(Library { base, span, relocations, exports, init: d.init, init_array: d.init_array, init_count: d.init_arraysz / 8 })
     }
 }
 
 /// A mapped library. It stays mapped for the life of the process.
-pub struct Library { pub base: *mut u8, pub span: usize, exports: Vec<(String, usize)>, init: usize, init_array: usize, init_count: usize }
+pub struct Library { pub base: *mut u8, pub span: usize, pub relocations: usize, exports: Vec<(String, usize)>, init: usize, init_array: usize, init_count: usize }
 
 impl Library {
     /// # Safety

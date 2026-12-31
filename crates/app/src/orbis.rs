@@ -74,6 +74,31 @@ pub fn read_file<const N: usize>(path: &core::ffi::CStr) -> Option<alloc::vec::V
     }
     Some(b)
 }
+/// A large file in its own memory block, which the caller unmaps.
+pub fn map_file(path: &core::ffi::CStr) -> Result<(*mut u8, usize, usize), String> {
+    use android_loader::Memory;
+    extern "C" { fn fseeko(f: *mut c_void, o: i64, w: c_int) -> c_int; fn ftello(f: *mut c_void) -> i64; }
+    unsafe {
+        let f = fopen(path.as_ptr(), c"rb".as_ptr());
+        if f.is_null() { return Err(String::from("no file")) }
+        fseeko(f, 0, 2);
+        let n = ftello(f).max(0) as usize;
+        fseeko(f, 0, 0);
+        let len = (n + 0x3fff) & !0x3fff;
+        let r = if n == 0 { Err(String::from("empty file")) } else { Mem.map(len).map_err(|e| format!("no memory for the file, {e:#x}")) };
+        let r = r.and_then(|p| {
+            let mut got = 0;
+            while got < n {
+                let k = fread(p.add(got), 1, (n - got).min(4 << 20), f);
+                if k == 0 { break }
+                got += k;
+            }
+            if got == n { Ok((p, n, len)) } else { Mem.unmap(p, len); Err(format!("read {got} of {n} bytes")) }
+        });
+        fclose(f);
+        r
+    }
+}
 pub fn write_file(path: &core::ffi::CStr, b: &[u8]) -> bool {
     unsafe {
         let f = fopen(path.as_ptr(), c"w".as_ptr());
