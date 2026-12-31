@@ -106,7 +106,7 @@ fn to_ps4(f: c_int) -> c_int { FLAGS.iter().filter(|(a, _)| f & a == *a).fold(f 
 fn to_android(f: c_int) -> c_int { FLAGS.iter().filter(|(_, b)| f & b == *b).fold(f & 3, |v, (a, _)| v | a) }
 unsafe extern "C" fn open(p: S, flags: c_int, mode: u32) -> c_int {
     let r = with(p, |p| sceKernelOpen(p, to_ps4(flags), mode));
-    if r < 0 { missing(p, *__error()) }
+    if r < 0 { missing(p, *__error()) } else { crate::memory::save_file(r) }
     r
 }
 pub unsafe extern "C" fn close(fd: c_int) -> c_int { net::closed(fd); done(sceKernelClose(fd)) }
@@ -121,7 +121,7 @@ unsafe extern "C" fn read_chk(fd: c_int, p: P, n: usize, cap: usize) -> isize { 
 unsafe extern "C" fn write_chk(fd: c_int, p: *const c_void, n: usize, cap: usize) -> isize { fits(n, cap); write(fd, p, n) }
 unsafe extern "C" fn pread_chk(fd: c_int, p: P, n: usize, at: i64, cap: usize) -> isize { fits(n, cap); pread(fd, p, n, at) }
 unsafe extern "C" fn pipe(fd: *mut c_int) -> c_int { let r = k_pipe(fd); if r < 0 { translate() } r }
-unsafe extern "C" fn fsync(fd: c_int) -> c_int { done(sceKernelFsync(fd)) }
+unsafe extern "C" fn fsync(fd: c_int) -> c_int { crate::memory::save_file(fd); done(sceKernelFsync(fd)) }
 unsafe extern "C" fn ftruncate(fd: c_int, n: i64) -> c_int { done(sceKernelFtruncate(fd, n)) }
 unsafe extern "C" fn fchmod(fd: c_int, m: u32) -> c_int { done(sceKernelFchmod(fd, m)) }
 /// Makes the file long enough. The space itself is not promised here.
@@ -153,6 +153,8 @@ unsafe fn convert(r: c_int, s: &Stat, o: *mut AndroidStat) -> c_int {
         size: s.size, blksize: s.blksize as i64, blocks: s.blocks, times: s.times, _more: [0; 3] };
     0
 }
+/// Which file this is, and its length.
+pub unsafe fn identity(fd: c_int) -> Option<((u32, u32), i64)> { let mut s: Stat = core::mem::zeroed(); if sceKernelFstat(fd, &mut s) < 0 { None } else { Some(((s.dev, s.ino), s.size)) } }
 unsafe extern "C" fn stat(p: S, o: *mut AndroidStat) -> c_int { let mut s: Stat = core::mem::zeroed(); int(path(p).map(|p| convert(sceKernelStat(p.as_ptr().cast(), &mut s), &s, o))) }
 unsafe extern "C" fn fstat(fd: c_int, o: *mut AndroidStat) -> c_int { let mut s: Stat = core::mem::zeroed(); convert(sceKernelFstat(fd, &mut s), &s, o) }
 /// Android's `struct statvfs` from FreeBSD's `struct statfs`.
@@ -304,6 +306,56 @@ pub fn symbol(name: &str) -> Option<usize> {
         "fprintf" => rs_fprintf, "printf" => rs_printf, "vfprintf" => rs_vfprintf, "fscanf" => rs_fscanf, "vasprintf" => vasprintf,
         "getenv" => getenv, "environ" => &raw const ENVIRON,
     }
+}
+
+/// Files that start with zeros: RoStation up to 0.11.3 left the cached patches of the client like that, and the
+/// client then stops before its first picture. They are only caches, and the client downloads them again.
+pub fn drop_empty_caches() {
+    const DIR: &str = "/data/data/com.roblox.client/files";
+    unsafe {
+        let mut names = Vec::from([String::from("UniversalApp_cache")]);
+        let d = opendir(alloc::ffi::CString::new(format!("{DIR}/appData/OTAPatchBackups")).unwrap_or_default().as_ptr());
+        if !d.is_null() {
+            loop { let e = readdir(d); if e.is_null() { break } names.push(format!("appData/OTAPatchBackups/{}", CStr::from_ptr(e.cast::<c_char>().add(19)).to_string_lossy())) }
+            closedir(d);
+        }
+        for n in names {
+            if n.ends_with('.') { continue }
+            let Ok(p) = alloc::ffi::CString::new(format!("{DIR}/{n}")) else { continue };
+            let fd = with(p.as_ptr(), |p| sceKernelOpen(p, 0, 0));
+            if fd < 0 { continue }
+            let mut b = [1u8; 64];
+            let r = sceKernelRead(fd, b.as_mut_ptr().cast(), 64);
+            sceKernelClose(fd);
+            if r != 64 || b != [0; 64] { continue }
+            let sum = alloc::ffi::CString::new(format!("{DIR}/{n}_checksum")).unwrap_or_default();
+            let done = remove(p.as_ptr()) == 0;
+            remove(sum.as_ptr());
+            orbis::log(&format!("client: the cache {n} is full of zeros, removed: {done}"));
+        }
+    }
+}
+
+/// Changes in a mapping reach the file: before it is opened again, from the thread, and at the end; an
+/// untouched older mapping does not put its old contents back.
+pub unsafe fn mapping_works(map: impl Fn(usize, c_int) -> usize, unmap: impl Fn(usize, usize) -> bool) -> bool {
+    const N: usize = 5 << 14;
+    let name = c"/mapped.bin".as_ptr();
+    let fd = open(name, 0x40 | 0x200 | 2, 0o644);
+    if fd < 0 || ftruncate(fd, N as i64 - 100) != 0 { return false }
+    let holds = |fd, at: usize, v: u8| { let mut b = 0u8; pread(fd, (&raw mut b).cast(), 1, at as i64) == 1 && b == v };
+    let (p, old) = (map(N, fd), map(N, fd));
+    if p == usize::MAX || old == usize::MAX { return false }
+    ptr::write_bytes(p as *mut u8, 7, N);
+    let two = open(name, 0, 0);
+    let mut ok = holds(two, 0, 7) && holds(two, N - 101, 7);
+    *(p as *mut u8).add(20_000) = 9;
+    orbis::sleep_us(1_300_000);
+    ok &= holds(two, 20_000, 9);
+    *(p as *mut u8) = 5;
+    ok &= unmap(p, N) && unmap(old, N) && holds(two, 0, 5) && holds(two, 20_000, 9) && lseek(fd, 0, 2) == N as i64 - 100;
+    close(two); close(fd); remove(name);
+    ok
 }
 
 pub fn selftest() -> Result<usize, String> {

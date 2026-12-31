@@ -5,11 +5,11 @@
 //! Which physical block is behind an address is asked from the kernel, so there is no table here.
 //! - `PROT_NONE` only takes the addresses; memory is added when they are made accessible.
 //! - `madvise(MADV_DONTNEED)` clears the pages, as Android promises, but does not give memory back.
-//! - Executable mappings are refused. Files are copied in, so changes never reach the file.
+//! - Executable mappings are refused. Files are copied in; see `Shared` for the way back.
 #![allow(clashing_extern_declarations)]
-use crate::{net::Locked, orbis, threads::{code, fail}};
+use crate::{files, net::Locked, orbis, threads::{code, fail}};
 use alloc::{format, string::String};
-use core::{ffi::{c_int, c_long, c_void}, ptr, sync::atomic::{AtomicBool, Ordering::*}};
+use core::{ffi::{c_int, c_long, c_void}, ptr, sync::atomic::{AtomicBool, AtomicU32, Ordering::*}};
 
 type P = *mut c_void;
 #[repr(C)] struct Region { start: usize, end: usize, offset: usize, prot: c_int, kind: c_int, bits: u8, name: [u8; 32] }
@@ -25,7 +25,6 @@ extern "C" {
     fn sceKernelMprotect(a: usize, n: usize, prot: c_int) -> c_int;
     fn sceKernelPread(fd: c_int, p: P, n: usize, at: i64) -> isize;
     fn sceKernelPwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize;
-    fn sceKernelLseek(fd: c_int, at: i64, from: c_int) -> i64;
     fn sceKernelClose(fd: c_int) -> c_int;
     #[link_name = "dup"] fn k_dup(fd: c_int) -> c_int;
     fn sceKernelNanosleep(t: *const [c_long; 2], left: *mut [c_long; 2]) -> c_int;
@@ -118,6 +117,7 @@ unsafe fn map(hint: usize, n: usize, prot: c_int, flags: c_int, fd: c_int, off: 
     if fixed && (hint == 0 || hint % PAGE != 0) || !anon && off as usize % PAGE != 0 { return Err(EINVAL) }
     let shared = !anon && flags & 1 != 0 && prot & 2 != 0;
     if shared && fixed { return Err(ENODEV) }
+    if fixed { write_back(hint, n, true) }
     let _l = lock();
     if fixed {
         if keep && parts(hint, hint + n, |_, _, _| Ok(()))? != 0 { return Err(EEXIST) }
@@ -127,6 +127,7 @@ unsafe fn map(hint: usize, n: usize, prot: c_int, flags: c_int, fd: c_int, off: 
     if prot == 0 { return reserve(at, n) }
     let p = commit(at, n)?;
     if !anon {
+        save_file(fd);
         let mut got = 0;
         while got < n {
             let r = sceKernelPread(fd, (p + got) as P, n - got, off + got as i64);
@@ -135,24 +136,91 @@ unsafe fn map(hint: usize, n: usize, prot: c_int, flags: c_int, fd: c_int, off: 
             got += r as usize;
         }
     }
-    if shared { SHARED.with(|s| s.push(Shared { at: p, n, fd: k_dup(fd), off })) }
+    if shared { share(p, n, fd, off) }
     if prot & 2 == 0 { protect(p, n, prot)? }
     Ok(p)
 }
-/// Shared writable mappings of files: SQLite keeps its index of the write-ahead log in one. A mapping
-/// here is a copy, written to the file by `msync` and `munmap`. That is enough because no other
-/// program opens these files, and SQLite maps each part of a file once per process.
-struct Shared { at: usize, n: usize, fd: c_int, off: i64 }
+/// Shared writable mappings of files. SQLite keeps its index of the write-ahead log in one, and the client
+/// writes its cached app patch (62 MiB) through one. A mapping here is a copy. Its changed pages go to the
+/// file by `msync`, `munmap`, `fsync`, before the file is opened or mapped again, and every second from a
+/// thread, because Linux keeps such changes even if the program never unmaps the file. Without that the
+/// patch cache stayed full of zeros in 0.11.1 and Roblox could not start again.
+struct Shared { at: usize, n: usize, fd: c_int, off: i64, file: (u32, u32), sums: alloc::vec::Vec<u64> }
 static SHARED: Locked<alloc::vec::Vec<Shared>> = Locked::new(alloc::vec::Vec::new());
-unsafe fn write_back(a: usize, n: usize, last: bool) {
-    let mine = SHARED.with(|s| { let mut v = alloc::vec::Vec::new(); s.retain(|m| { let hit = m.at < a + n && a < m.at + m.n; if hit { v.push(Shared { ..*m }) } !(hit && last) }); v });
-    for m in mine {
-        // The file keeps its length: Linux does not write what lies beyond the end either.
-        let end = sceKernelLseek(m.fd, 0, 2);
-        let n = (m.n as i64).min(end - m.off);
-        if n > 0 { sceKernelPwrite(m.fd, m.at as *const c_void, n as usize, m.off); }
-        if last { sceKernelClose(m.fd); }
+unsafe fn sum(at: usize) -> u64 {
+    let w = core::slice::from_raw_parts(at as *const u64, PAGE / 8);
+    let mut h = [1u64, 2, 3, 4];
+    for c in w.chunks_exact(4) { for i in 0..4 { h[i] = (h[i] ^ c[i]).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29) } }
+    h.iter().fold(0, |a, b| (a ^ b).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(31))
+}
+impl Shared {
+    /// Writes the changed pages among `pages`, the last ones first: a file whose start is there is whole.
+    unsafe fn save(&mut self, pages: core::ops::Range<usize>) {
+        let Some((_, end)) = files::identity(self.fd) else { return };
+        for i in pages.rev() {
+            let now = sum(self.at + i * PAGE);
+            if now == self.sums[i] { continue }
+            let off = self.off + (i * PAGE) as i64;
+            // The file keeps its length: Linux does not write what lies beyond the end either.
+            let (mut done, n) = (0, (PAGE as i64).min(end - off).max(0) as usize);
+            while done < n {
+                let r = sceKernelPwrite(self.fd, (self.at + i * PAGE + done) as *const c_void, n - done, off + done as i64);
+                if r <= 0 {
+                    static SAID: AtomicU32 = AtomicU32::new(0);
+                    if SAID.fetch_add(1, Relaxed) < 5 { orbis::log(&format!("memory: a mapped file was not written: {:#x}, page {i}", r)) }
+                    return;
+                }
+                done += r as usize;
+            }
+            // A page past the end stays marked as changed, for when the file grows.
+            if n > 0 { self.sums[i] = now }
+        }
     }
+}
+/// The new mapping's pages equal the file's.
+unsafe fn share(at: usize, n: usize, fd: c_int, off: i64) {
+    let fd = k_dup(fd);
+    let Some((file, _)) = files::identity(fd) else { sceKernelClose(fd); return };
+    let sums = (0..n / PAGE).map(|i| sum(at + i * PAGE)).collect();
+    SHARED.with(|s| s.push(Shared { at, n, fd, off, file, sums }));
+    if n >= 1 << 20 { orbis::log(&format!("memory: a file of {} MiB is mapped for writing", n >> 20)) }
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Relaxed) { return }
+    extern "C" fn run(_: *mut u8) -> *mut u8 {
+        loop { orbis::sleep_us(1_000_000); unsafe { save_all() } }
+    }
+    let mut t = 0;
+    if crate::pthread_create(&mut t, ptr::null(), run, ptr::null_mut()) != 0 { orbis::log("memory: no thread for the mapped files") }
+}
+/// A part at a time, so that others wait for the list only briefly.
+unsafe fn save_all() {
+    const STEP: usize = 64;
+    let mut k = 0;
+    loop {
+        let Some(n) = SHARED.with(|s| s.get(k).map(|m| m.sums.len())) else { return };
+        let mut to = n;
+        while to > 0 {
+            let from = to.saturating_sub(STEP);
+            SHARED.with(|s| if let Some(m) = s.get_mut(k) { if m.sums.len() == n { m.save(from..to) } });
+            to = from;
+        }
+        k += 1;
+    }
+}
+unsafe fn write_back(a: usize, n: usize, last: bool) {
+    SHARED.with(|s| s.retain_mut(|m| {
+        if m.at >= a + n || a >= m.at + m.n { return true }
+        m.save(0..m.sums.len());
+        if last { sceKernelClose(m.fd); }
+        !last
+    }));
+}
+fn is_shared(a: usize, n: usize) -> bool { SHARED.with(|s| s.iter().any(|m| m.at < a + n && a < m.at + m.n)) }
+/// The file behind `fd` is about to be read in another way.
+pub unsafe fn save_file(fd: c_int) {
+    if SHARED.with(|s| s.is_empty()) { return }
+    let Some((file, _)) = files::identity(fd) else { return };
+    SHARED.with(|s| for m in s.iter_mut() { if m.file == file { m.save(0..m.sums.len()) } });
 }
 unsafe extern "C" fn msync(a: usize, n: usize, _f: c_int) -> c_int { write_back(a, n, false); 0 }
 /// Failures go to the log, since the client's own message rarely says what it asked for.
@@ -168,12 +236,15 @@ unsafe extern "C" fn munmap(a: usize, n: usize) -> c_int {
 }
 unsafe extern "C" fn mprotect(a: usize, n: usize, prot: c_int) -> c_int {
     if n == 0 { return 0 }
+    if prot & 1 == 0 { write_back(a, n, true) } // the thread could not read it any more
     let r = if a % PAGE != 0 { Err(EINVAL) } else { round(n).and_then(|n| { let _l = lock(); protect(a, n, prot) }) };
     match r { Ok(()) => 0, Err(e) => { say("mprotect", a, n, prot, e); fail(e) } }
 }
 unsafe extern "C" fn madvise(a: usize, n: usize, advice: c_int) -> c_int {
     if a % PAGE != 0 { return fail(EINVAL) }
     if advice != 4 || n == 0 { return 0 } // the others are only hints
+    // A file's pages come back from the file, so they keep what they hold.
+    if is_shared(a, n) { write_back(a, n, false); return 0 }
     let r = round(n).and_then(|n| { let _l = lock(); parts(a, a + n, |s, e, r| {
         if r.bits & COMMITTED == 0 { return Ok(()) }
         let n = e - s;
@@ -188,6 +259,7 @@ unsafe extern "C" fn mremap(a: usize, old: usize, new: usize, flags: c_int) -> i
     let go = || {
         if a % PAGE != 0 || flags & !1 != 0 { return Err(EINVAL) }
         let (old, new) = (round(old)?, round(new)?);
+        if new != old && is_shared(a, old) { return Err(ENOMEM) }
         if new <= old { if new < old { let _l = lock(); drop_range(a + new, old - new)? } return Ok(a) }
         if flags & 1 == 0 { return Err(ENOMEM) }
         let _l = lock();
@@ -273,6 +345,7 @@ pub fn selftest() -> Result<usize, String> {
         want!("mmap takes memory away", mmap(r + 64 * M, M, 0, NEW | FIXED, -1, 0) as usize == r + 64 * M);
         want!("munmap of everything", munmap(r, 1 << 30) == 0);
         want!("memory given back", free_memory() == before);
+        want!("a file mapped for writing", files::mapping_works(|n, fd| mmap(0, n, 3, 1, fd, 0) as usize, |p, n| munmap(p, n) == 0));
         want!("sysconf", sysconf(0x27) == 0x4000 && sysconf(0x63) > 0);
         let (mut a, mut b) = ([0; 2], [0; 2]);
         gettimeofday(&mut a, ptr::null_mut()); let s = nanosleep(&[0, 20_000_000], ptr::null_mut()); gettimeofday(&mut b, ptr::null_mut());

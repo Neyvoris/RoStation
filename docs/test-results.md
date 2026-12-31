@@ -133,3 +133,16 @@
 - The console fetches the settings document itself (not run in the emulator).
 - `Game.launch` starts the game: the client logs `launchUGCGame` and stops without a network because it lacks its in-game patch.
 - A large block of memory may consist of several parts, ETC2 textures are unpacked, the three failed graphics checks have fixes. The GPU has to confirm them.
+
+## 0.11.3 on the PS4 Pro and 0.11.4, 31.12.2026
+
+0.11.3 on the console, two starts:
+
+- The settings document was fetched in 1.6 s. Graphics checks: 16 of 16 passed.
+- Roblox never drew. Its log: `failed to load core script patch!`, `Unrecognized format: \x00...`. The cached app patch `files/UniversalApp_cache` (64 477 271 bytes), saved during the 0.11.1 run, held only zeros.
+- Why it was written as zeros is not proven. The likely place is the write-back of files mapped with `MAP_SHARED`: it happened only at `msync` and `munmap`, in one call whose result was not checked, and `MADV_DONTNEED` cleared such pages.
+
+0.11.4, checked in the emulator only:
+
+- Changed pages of a mapped file reach the file within a second, and before it is opened again; failures are logged.
+- At the start, cached patches that begin with zeros are removed. The client downloads them again. Checked with an artificial zero file.

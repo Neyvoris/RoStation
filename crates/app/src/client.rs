@@ -120,6 +120,7 @@ pub fn version(file: &[u8]) -> CString {
 pub unsafe fn start(lib: &Library, version: &CStr, surface: bool) -> Result<(String, crate::launch::Launch), String> {
     let mut c = Calls { lib, failed: 0, done: 0 };
     folders();
+    crate::files::drop_empty_caches();
     for f in ["proc", "proc/self"] { make(f) }
     proc_files();
     cordial_app_ready_set_sink(ready);
