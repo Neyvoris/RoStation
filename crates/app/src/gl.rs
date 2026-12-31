@@ -83,6 +83,7 @@ gl! {
     fn glUniformBlockBinding(p: u32, i: u32, b: u32);
     fn glMapBufferRange(t: u32, at: isize, n: isize, f: u32) -> *mut c_void;
     fn glUnmapBuffer(t: u32) -> u8;
+    fn glBufferSubData(t: u32, at: isize, n: isize, v: *const c_void);
     fn glFenceSync(c: u32, f: u32) -> *mut c_void;
     fn glClientWaitSync(s: *mut c_void, f: u32, t: u64) -> u32;
     fn glDeleteSync(s: *mut c_void);
@@ -669,6 +670,41 @@ pub unsafe fn check_es3() -> (usize, alloc::vec::Vec<String>) {
             glDeleteBuffers(1, &ib);
         }
         glDeleteBuffers(2, [quad, each].as_ptr());
+    });
+
+    crate::orbis::log("graphics step: changing a buffer in use");
+    shade!("changing a buffer in use", c"#version 300 es\nprecision highp float;\nin vec4 c;\nout vec4 o;\nvoid main() { o = c; }\n",
+        c"#version 300 es\nin vec2 a_pos;\nin vec4 a_c;\nout vec4 c;\nvoid main() { c = a_c; gl_Position = vec4(a_pos, 0.0, 1.0); }\n", |p| {
+        let mut v = [0.0f32; 64]; // four corners of 6 numbers, the rest stays as it is
+        for (i, (x, y)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() { v[i * 6..][..6].copy_from_slice(&[x, y, 1.0, 0.0, 0.0, 1.0]) }
+        let b = buffer(&v);
+        glUseProgram(p);
+        attribs(p, 24, &[(c"a_pos", 2, 0), (c"a_c", 4, 8)]);
+        glClearColor(0.0, 0.0, 0.0, 1.0); glClear(0x4000);
+        glEnable(0x0C11);
+        glScissor(0, 0, 8, 32); glDrawArrays(5, 0, 4);
+        for i in 0..4 { glBufferSubData(ARRAY, 8 + 24 * i, 16, [0.0f32, 1.0, 0.0, 1.0].as_ptr().cast()) }
+        glScissor(8, 0, 8, 32); glDrawArrays(5, 0, 4);
+        // Without a flag for it, the corners in the mapped range have to stay.
+        let m: *mut f32 = glMapBufferRange(ARRAY, 4, 92, 2).cast();
+        if !m.is_null() { for i in 0..4 { m.add(1 + 6 * i).copy_from([0.0f32, 0.0, 1.0, 1.0].as_ptr(), 4) } }
+        glUnmapBuffer(ARRAY);
+        glScissor(16, 0, 8, 32); glDrawArrays(5, 0, 4);
+        for i in 0..4 {
+            let m: *mut f32 = glMapBufferRange(ARRAY, 8 + 24 * i, 16, 2 | 4).cast();
+            if !m.is_null() { m.copy_from([1.0f32, 0.0, 0.0, 1.0].as_ptr(), 4) }
+            glUnmapBuffer(ARRAY);
+        }
+        glScissor(24, 0, 8, 32); glDrawArrays(5, 0, 4);
+        glDisable(0x0C11);
+        want!("changing a buffer in use", [read(4, 9), read(12, 9), read(20, 9), read(28, 9)], [R, G, B, R]);
+        glBufferSubData(ARRAY, 200, 4, [5.0f32].as_ptr().cast());
+        glDrawArrays(5, 0, 4);
+        glBufferSubData(ARRAY, 204, 4, [6.0f32].as_ptr().cast());
+        let m: *const f32 = glMapBufferRange(ARRAY, 0, 256, 1).cast();
+        want!("reading a changed buffer", if m.is_null() { [0.0; 5] } else { [*m, *m.add(2), *m.add(50), *m.add(51), *m.add(52)] }, [-1.0, 1.0, 5.0, 6.0, 0.0]);
+        glUnmapBuffer(ARRAY);
+        glDeleteBuffers(1, &b);
     });
 
     crate::orbis::log("graphics step: changing a texture in use");

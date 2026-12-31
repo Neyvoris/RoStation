@@ -189,6 +189,16 @@ Cause of the torn models: indexed draws read their indices in a small fetch shad
 
 0.11.7: the address is made in v2, and two new checks draw instances with 16 and 32-bit indices. They need the GPU and were not run on the console yet. A frame that takes longer than 0.5 s is now waited for, before its data could be overwritten. Copies out of video memory use streaming reads.
 
+## 0.11.7 on the PS4 Pro and 0.11.8, 31.12.2026
+
+0.11.7 on the console: all 21 graphics checks passed, also the two for instances with indices. In RIVALS no model is torn any more; walls, signs, other players and decorations are in place. The owner heard the sound.
+
+- Speed: from 1 to 28 frames in 5 s while the game loads, 43 to 136 frames in 5 s later, about 27 a second at best. The program never waited for the GPU in the game, so the processor side is the limit.
+- In the slow parts up to 133 buffers were copied in 5 s, about 1.4 MiB each: a small change to a buffer that a drawing still needs copied the whole buffer out of slow video memory.
+- The game's logo and some small pictures are still blurred.
+
+0.11.8: such changes go into the frame's own data and the GPU puts them in place, in order with the drawings. The same holds for mapped ranges and for copies between buffers. Two new checks cover it; they need the GPU and were not run on the console yet. The log now also has the processor time per 5 s, and every step done to `UniversalApp_cache`, which is found full of zeros after each run for a reason not known yet.
+
 ## The limit: Roblox ends the session
 
 Seen with 0.11.4 on 31.12.2026, twice in the same place: the client joins, plays, and is disconnected about 61 s after joining, with

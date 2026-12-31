@@ -242,7 +242,7 @@ unsafe extern "C" fn msync(a: usize, n: usize, _f: c_int) -> c_int { write_back(
 fn say(what: &str, a: usize, n: usize, prot: c_int, e: c_int) { orbis::log(&format!("Android code: {what}({a:#x}, {n:#x}, protection {prot}) failed with {e}")) }
 
 unsafe extern "C" fn mmap(a: usize, n: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> isize {
-    match map(a, n, prot, flags, fd, off) { Ok(p) => p as isize, Err(e) => { say("mmap", a, n, prot, e); if e == ENOMEM { orbis::log(&memory_left()) } fail(e) as isize } }
+    match map(a, n, prot, flags, fd, off) { Ok(p) => { if fd >= 0 { files::watch_step(fd, if flags & 1 != 0 { "mmap, shared," } else { "mmap, private," }, n as i64, off, p as i64) } p as isize } Err(e) => { say("mmap", a, n, prot, e); if e == ENOMEM { orbis::log(&memory_left()) } fail(e) as isize } }
 }
 unsafe extern "C" fn munmap(a: usize, n: usize) -> c_int {
     if a % PAGE != 0 { say("munmap", a, n, 0, EINVAL); return fail(EINVAL) }

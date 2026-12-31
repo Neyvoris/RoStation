@@ -101,17 +101,66 @@ unsafe fn missing(p: S, e: c_int) {
     if !p.is_null() && N.fetch_add(1, Relaxed) < 200 { orbis::log(&format!("Android code: open({}) failed with {e}", CStr::from_ptr(p).to_string_lossy())) }
 }
 
+/// The client's patch cache is found full of zeros after every run. Everything done to that file goes to the log,
+/// until the step that loses its contents is known.
+struct Watched { fd: c_int, writes: u32, bytes: usize, zeros: usize, reads: u32, got: usize }
+static WATCHED: net::Locked<Vec<Watched>> = net::Locked::new(Vec::new());
+static WATCHING: AtomicU32 = AtomicU32::new(0);
+static WATCH_LINES: AtomicU32 = AtomicU32::new(0);
+unsafe fn watched_name(p: S) -> bool { !p.is_null() && CStr::from_ptr(p).to_bytes().windows(18).any(|w| w == b"UniversalApp_cache") }
+fn watch_say(s: &str) { if WATCH_LINES.fetch_add(1, Relaxed) < 150 { orbis::log(&format!("cache file: {s}")) } }
+unsafe fn watch_open(p: S, fd: c_int, how: &str) {
+    if !watched_name(p) { return }
+    watch_say(&format!("open {} ({how}) gave {fd}, size {}", CStr::from_ptr(p).to_string_lossy(), size_of(fd)));
+    if fd >= 0 { WATCHED.with(|w| w.push(Watched { fd, writes: 0, bytes: 0, zeros: 0, reads: 0, got: 0 })); WATCHING.fetch_add(1, SeqCst); }
+}
+unsafe fn size_of(fd: c_int) -> i64 { let mut s: Stat = core::mem::zeroed(); if fd >= 0 && sceKernelFstat(fd, &mut s) >= 0 { s.size } else { -1 } }
+unsafe fn watch_data(fd: c_int, p: *const c_void, asked: usize, r: isize, at: i64, write: bool) {
+    if WATCHING.load(Relaxed) == 0 { return }
+    let n = r.max(0) as usize;
+    let first = WATCHED.with(|w| { let w = w.iter_mut().find(|w| w.fd == fd)?;
+        let b = core::slice::from_raw_parts(p.cast::<u8>(), n);
+        let empty = n > 0 && b.iter().all(|b| *b == 0);
+        if write { w.writes += 1; w.bytes += n; if empty { w.zeros += n } } else { w.reads += 1; w.got += n }
+        Some(((if write { w.writes } else { w.reads }) <= 4 || r != asked as isize, empty, Vec::from(&b[..n.min(8)]))) });
+    if let Some((true, empty, b)) = first { watch_say(&format!("{} {fd}: {asked} bytes at {at} gave {r}, starts with {b:02x?}, all zeros: {empty}", if write { "write" } else { "read" })) }
+}
+pub unsafe fn watch_step(fd: c_int, what: &str, a: i64, b: i64, r: i64) {
+    if WATCHING.load(Relaxed) != 0 && WATCHED.with(|w| w.iter().any(|w| w.fd == fd)) { watch_say(&format!("{what} {fd} ({a}, {b}) gave {r}, size {}", size_of(fd))) }
+}
+unsafe fn watch_close(fd: c_int) {
+    if WATCHING.load(Relaxed) == 0 { return }
+    let Some(w) = WATCHED.with(|w| w.iter().position(|w| w.fd == fd).map(|i| w.swap_remove(i))) else { return };
+    WATCHING.fetch_sub(1, SeqCst);
+    watch_say(&format!("close {fd}: {} writes, {} bytes, {} of them in writes of only zeros; {} reads, {} bytes; size {}", w.writes, w.bytes, w.zeros, w.reads, w.got, size_of(fd)));
+}
+/// What the file holds now, read past the client.
+unsafe fn watch_file(p: S, when: &str) {
+    if !watched_name(p) { return }
+    let fd = with(p, |p| sceKernelOpen(p, 0, 0));
+    if fd < 0 { return watch_say(&format!("{when}: {} is not there", CStr::from_ptr(p).to_string_lossy())) }
+    let size = size_of(fd);
+    let mut full = 0;
+    let mut b = [0u8; 64];
+    for i in 0..16 { if k_pread(fd, b.as_mut_ptr().cast(), 64, size / 16 * i) > 0 && b != [0; 64] { full += 1 } }
+    sceKernelClose(fd);
+    watch_say(&format!("{when}: {} has {size} bytes, data in {full} of 16 places", CStr::from_ptr(p).to_string_lossy()));
+}
+
 const FLAGS: [(c_int, c_int); 9] = [(0x40, 0x200), (0x80, 0x800), (0x200, 0x400), (0x400, 8), (0x800, 4), (0x10000, 0x20000), (0x20000, 0x100), (0x80000, 0x100000), (0x101000, 0x80)];
 fn to_ps4(f: c_int) -> c_int { FLAGS.iter().filter(|(a, _)| f & a == *a).fold(f & 3, |v, (_, b)| v | b) }
 fn to_android(f: c_int) -> c_int { FLAGS.iter().filter(|(_, b)| f & b == *b).fold(f & 3, |v, (a, _)| v | a) }
 unsafe extern "C" fn open(p: S, flags: c_int, mode: u32) -> c_int {
     let r = with(p, |p| sceKernelOpen(p, to_ps4(flags), mode));
     if r < 0 { missing(p, *__error()) } else { crate::memory::save_file(r) }
+    let e = *__error();
+    watch_open(p, r, &format!("flags {flags:#x}"));
+    *__error() = e;
     r
 }
-pub unsafe extern "C" fn close(fd: c_int) -> c_int { net::closed(fd); done(sceKernelClose(fd)) }
-pub unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { if let Some(r) = net::read(fd, p, n) { return r } let r = long(sceKernelRead(fd, p, n)); net::moved(fd, false, r); net::touched(fd, false); r }
-pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(write_all(fd, p, n)); net::moved(fd, true, r); net::touched(fd, true); r }
+pub unsafe extern "C" fn close(fd: c_int) -> c_int { watch_close(fd); net::closed(fd); done(sceKernelClose(fd)) }
+pub unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { if let Some(r) = net::read(fd, p, n) { return r } let r = long(sceKernelRead(fd, p, n)); watch_data(fd, p, n, r, -1, false); net::moved(fd, false, r); net::touched(fd, false); r }
+pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(write_all(fd, p, n)); watch_data(fd, p, n, r, -1, true); net::moved(fd, true, r); net::touched(fd, true); r }
 /// Large writes go in parts. The 62 MiB patch cache arrived as zeros, and the log shall tell whether it was given as zeros.
 unsafe fn write_all(fd: c_int, p: *const c_void, n: usize) -> isize {
     const PART: usize = 1 << 20;
@@ -133,17 +182,17 @@ unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize {
         for p in parts { let r = write(fd, p[0] as *const c_void, p[1]); if r < 0 { return if all > 0 { all } else { r } } all += r; if (r as usize) < p[1] { break } }
         return all;
     }
-    let r = long(sceKernelWritev(fd, v, n)); net::moved(fd, true, r); net::touched(fd, true); r }
-unsafe extern "C" fn pread(fd: c_int, p: P, n: usize, at: i64) -> isize { long(k_pread(fd, p, n, at)) }
-unsafe extern "C" fn pwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize { if n > 4 << 20 { orbis::log(&format!("files: pwrite of {} MiB at {at}, starts with {:02x?}", n >> 20, core::slice::from_raw_parts(p.cast::<u8>(), 8))) } long(sceKernelPwrite(fd, p, n, at)) }
-unsafe extern "C" fn lseek(fd: c_int, at: i64, from: c_int) -> i64 { long(sceKernelLseek(fd, at, from) as isize) as i64 }
+    let r = long(sceKernelWritev(fd, v, n)); watch_step(fd, "writev", n as i64, 0, r as i64); net::moved(fd, true, r); net::touched(fd, true); r }
+unsafe extern "C" fn pread(fd: c_int, p: P, n: usize, at: i64) -> isize { let r = long(k_pread(fd, p, n, at)); watch_data(fd, p, n, r, at, false); r }
+unsafe extern "C" fn pwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize { if n > 4 << 20 { orbis::log(&format!("files: pwrite of {} MiB at {at}, starts with {:02x?}", n >> 20, core::slice::from_raw_parts(p.cast::<u8>(), 8))) } let r = long(sceKernelPwrite(fd, p, n, at)); watch_data(fd, p, n, r, at, true); r }
+unsafe extern "C" fn lseek(fd: c_int, at: i64, from: c_int) -> i64 { let r = long(sceKernelLseek(fd, at, from) as isize) as i64; watch_step(fd, "lseek", at, from as i64, r); r }
 unsafe fn fits(n: usize, cap: usize) { crate::bionic::check(n <= cap, "read or write") }
 unsafe extern "C" fn read_chk(fd: c_int, p: P, n: usize, cap: usize) -> isize { fits(n, cap); read(fd, p, n) }
 unsafe extern "C" fn write_chk(fd: c_int, p: *const c_void, n: usize, cap: usize) -> isize { fits(n, cap); write(fd, p, n) }
 unsafe extern "C" fn pread_chk(fd: c_int, p: P, n: usize, at: i64, cap: usize) -> isize { fits(n, cap); pread(fd, p, n, at) }
 unsafe extern "C" fn pipe(fd: *mut c_int) -> c_int { let r = k_pipe(fd); if r < 0 { translate() } r }
 unsafe extern "C" fn fsync(fd: c_int) -> c_int { crate::memory::save_file(fd); done(sceKernelFsync(fd)) }
-unsafe extern "C" fn ftruncate(fd: c_int, n: i64) -> c_int { done(sceKernelFtruncate(fd, n)) }
+unsafe extern "C" fn ftruncate(fd: c_int, n: i64) -> c_int { let r = done(sceKernelFtruncate(fd, n)); watch_step(fd, "ftruncate", n, 0, r as i64); r }
 unsafe extern "C" fn fchmod(fd: c_int, m: u32) -> c_int { done(sceKernelFchmod(fd, m)) }
 /// Makes the file long enough. The space itself is not promised here.
 unsafe extern "C" fn fallocate(fd: c_int, at: i64, n: i64) -> c_int {
@@ -151,6 +200,7 @@ unsafe extern "C" fn fallocate(fd: c_int, at: i64, n: i64) -> c_int {
     let mut s: Stat = core::mem::zeroed();
     let mut r = sceKernelFstat(fd, &mut s);
     if r >= 0 && s.size < at + n { r = sceKernelFtruncate(fd, at + n) }
+    watch_step(fd, "posix_fallocate", at, n, r as i64);
     code(r)
 }
 pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
@@ -226,12 +276,19 @@ unsafe extern "C" fn statvfs(p: S, out: *mut [u64; 14]) -> c_int {
 unsafe extern "C" fn access(p: S, _mode: c_int) -> c_int { let mut s: Stat = core::mem::zeroed(); with(p, |p| sceKernelStat(p, &mut s)) }
 unsafe extern "C" fn mkdir(p: S, mode: u32) -> c_int { with(p, |p| sceKernelMkdir(p, mode)) }
 unsafe extern "C" fn rmdir(p: S) -> c_int { with(p, |p| sceKernelRmdir(p)) }
-unsafe extern "C" fn unlink(p: S) -> c_int { with(p, |p| sceKernelUnlink(p)) }
+unsafe extern "C" fn unlink(p: S) -> c_int { watch_file(p, "unlink"); with(p, |p| sceKernelUnlink(p)) }
 unsafe extern "C" fn remove(p: S) -> c_int {
     let mut s: Stat = core::mem::zeroed();
     with(p, |p| { let r = sceKernelStat(p, &mut s); if r < 0 { r } else if s.mode & 0xf000 == 0x4000 { sceKernelRmdir(p) } else { sceKernelUnlink(p) } })
 }
-unsafe extern "C" fn rename(a: S, b: S) -> c_int { int(path(b).map(|b| with(a, |a| sceKernelRename(a, b.as_ptr().cast())))) }
+unsafe extern "C" fn rename(a: S, b: S) -> c_int {
+    watch_file(a, "before rename");
+    let r = int(path(b).map(|k| with(a, |a| sceKernelRename(a, k.as_ptr().cast()))));
+    let e = *__error();
+    watch_file(b, "after rename");
+    *__error() = e;
+    r
+}
 unsafe extern "C" fn utimes(p: S, t: *const [c_long; 4]) -> c_int {
     let now = now_tv();
     let own = [now[0], now[1], now[0], now[1]];
@@ -311,13 +368,13 @@ unsafe fn say(p: *const u8, n: usize) {
 
 unsafe extern "C" fn fopen(p: S, m: S) -> P {
     let f = match path(p) { Ok(k) => { let f = c_fopen(k.as_ptr().cast(), m); if f.is_null() { translate() } f } Err(e) => { fail(e); ptr::null_mut() } };
-    if f.is_null() { missing(p, *__error()) }
+    if f.is_null() { missing(p, *__error()) } else { watch_open(p, c_fileno(f), "fopen") }
     f
 }
 unsafe extern "C" fn fdopen(fd: c_int, m: S) -> P { let f = c_fdopen(fd, m); if f.is_null() { translate() } f }
-unsafe extern "C" fn fclose(f: P) -> c_int { if is_std(f) { 0 } else { c_fclose(f) } }
+unsafe extern "C" fn fclose(f: P) -> c_int { if is_std(f) { 0 } else { watch_close(c_fileno(f)); c_fclose(f) } }
 unsafe extern "C" fn fflush(f: P) -> c_int { if is_std(f) { 0 } else { let r = c_fflush(f); if r != 0 { translate() } r } }
-unsafe extern "C" fn fread(p: P, s: usize, n: usize, f: P) -> usize { if is_std(f) { 0 } else { c_fread(p, s, n, f) } }
+unsafe extern "C" fn fread(p: P, s: usize, n: usize, f: P) -> usize { if is_std(f) { 0 } else { let r = c_fread(p, s, n, f); watch_data(c_fileno(f), p, s * n, (r * s) as isize, -1, false); r } }
 unsafe extern "C" fn fread_chk(p: P, s: usize, n: usize, f: P, cap: usize) -> usize { fits(s.saturating_mul(n), cap); fread(p, s, n, f) }
 /// As `write_all`, for the C library's files.
 unsafe fn fwrite_all(p: *const c_void, s: usize, n: usize, f: P) -> usize {
@@ -332,7 +389,7 @@ unsafe fn fwrite_all(p: *const c_void, s: usize, n: usize, f: P) -> usize {
     }
     at / s
 }
-pub unsafe extern "C" fn fwrite(p: *const c_void, s: usize, n: usize, f: P) -> usize { if is_std(f) { say(p.cast(), s * n); return n } let r = if s.saturating_mul(n) > 4 << 20 { fwrite_all(p, s, n, f) } else { c_fwrite(p, s, n, f) }; if r < n { translate() } r }
+pub unsafe extern "C" fn fwrite(p: *const c_void, s: usize, n: usize, f: P) -> usize { if is_std(f) { say(p.cast(), s * n); return n } let r = if s.saturating_mul(n) > 4 << 20 { fwrite_all(p, s, n, f) } else { c_fwrite(p, s, n, f) }; watch_data(c_fileno(f), p, s * n, (r * s) as isize, -1, true); if r < n { translate() } r }
 unsafe extern "C" fn fwrite_chk(p: *const c_void, s: usize, n: usize, f: P, cap: usize) -> usize { fits(s.saturating_mul(n), cap); fwrite(p, s, n, f) }
 pub unsafe extern "C" fn fgetc(f: P) -> c_int { if is_std(f) { -1 } else { c_fgetc(f) } }
 pub unsafe extern "C" fn ungetc(c: c_int, f: P) -> c_int { if is_std(f) { -1 } else { c_ungetc(c, f) } }
@@ -429,6 +486,14 @@ pub fn selftest() -> Result<usize, String> {
         let fd = open(a, 0x80000 | 0x40 | 0x200 | 2, 0o644);
         want!("open", fd >= 0);
         want!("write, lseek, read", { let mut v = [0u8; 8]; write(fd, c"rostation".as_ptr().cast(), 9) == 9 && lseek(fd, 2, 0) == 2 && read(fd, v.as_mut_ptr().cast(), 8) == 7 && &v == b"station\0" });
+        want!("the record of the cache file", {
+            let (a, b) = (c"/test-UniversalApp_cache.tmp".as_ptr(), c"/test-UniversalApp_cache".as_ptr());
+            let fd = open(a, 0x40 | 0x200 | 2, 0o644);
+            let data = [7u8; 256];
+            let ok = write(fd, data.as_ptr().cast(), 256) == 256 && WATCHED.with(|w| w.iter().any(|w| w.fd == fd && w.writes == 1 && w.bytes == 256 && w.zeros == 0));
+            close(fd);
+            ok && rename(a, b) == 0 && unlink(b) == 0 && WATCHING.load(SeqCst) == 0
+        });
         want!("pwrite, pread", { let mut v = [0u8; 2]; pwrite(fd, c"RO".as_ptr().cast(), 2, 0) == 2 && pread(fd, v.as_mut_ptr().cast(), 2, 0) == 2 && &v == b"RO" });
         let mut s: AndroidStat = core::mem::zeroed();
         want!("fstat", fstat(fd, &mut s) == 0 && s.size == 9 && s.mode & 0xf000 == 0x8000);

@@ -5,13 +5,16 @@
 //! crashes, its drawing thread is held and the scene comes back with the message.
 use crate::{gl, orbis::{self, log}, start};
 use alloc::{format, vec::Vec};
-use core::sync::atomic::{AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
 const SCENE: u32 = 0;
 const ASKED: u32 = 1;
 const CLIENT: u32 = 2;
 static OWNER: AtomicU32 = AtomicU32::new(SCENE);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
+/// Processor time of the thread that shows the frames, in µs since its first frame.
+static DRAWER: AtomicUsize = AtomicUsize::new(0);
+fn cpu_us(id: i32) -> usize { let mut t = [0; 2]; if unsafe { crate::bionic::clock_gettime(id, &mut t) } < 0 { 0 } else { t[0] as usize * 1_000_000 + t[1] as usize / 1000 } }
 /// Nothing else draws in the emulator check.
 #[cfg(feature = "no-gpu-selftest")]
 pub fn no_scene() { OWNER.store(CLIENT, SeqCst); unsafe { gl::ps4glResetState() } }
@@ -29,6 +32,7 @@ pub fn claim() {
 pub fn swap() {
     // After a crash the scene owns OpenGL again: this thread must not go on.
     if start::began() && start::broken() { loop { orbis::sleep_us(1_000_000) } }
+    DRAWER.store(cpu_us(3), SeqCst);
     if start::began() && FRAMES.fetch_add(1, SeqCst) < 3 { log("screen: Roblox shows a frame") }
     unsafe { gl::ps4glSwapBuffers() }
     // Here no frame is being drawn. Another thread caught half of one in 0.11.1.
@@ -63,6 +67,7 @@ pub fn give(mut input: impl FnMut()) {
     OWNER.store(CLIENT, SeqCst);
     let (t0, mut last, mut seen, mut pictures) = (orbis::now_us(), orbis::now_us(), 0, 0);
     let (mut game, mut taken, mut number) = (0usize, 0usize, 0u32);
+    let (mut all, mut drawer) = (cpu_us(2), 0usize);
     while !start::broken() {
         input();
         orbis::sleep_us(4000);
@@ -74,6 +79,9 @@ pub fn give(mut input: impl FnMut()) {
         if now - last < 5_000_000 { continue }
         let n = FRAMES.load(SeqCst);
         if now - t0 < 600_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }
+        let (a, d) = (cpu_us(2), DRAWER.load(SeqCst));
+        if now - t0 < 600_000_000 { log(&format!("screen: processor time {} ms in all threads, {} ms in the one that draws", a.saturating_sub(all) / 1000, d.saturating_sub(drawer) / 1000)) }
+        (all, drawer) = (a, d);
         let mut r = [0 as core::ffi::c_char; 400];
         unsafe { gl::ps4glReport(r.as_mut_ptr(), 400) }
         let r = unsafe { core::ffi::CStr::from_ptr(r.as_ptr()) }.to_string_lossy();

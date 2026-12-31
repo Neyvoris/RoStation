@@ -220,7 +220,7 @@ static void BeginFrameCommands()
 	s_clearedBackThisFrame = false;
 }
 
-static struct { uint64_t wait, words, copied; uint32_t copies, draws, instanced; } s_perf;	// RoStation: для отчёта
+static struct { uint64_t wait, words, copied; uint32_t copies, late, draws, instanced; } s_perf;	// RoStation: для отчёта
 static void *s_screenDepth;								// буфер глубины экрана (FBO 0), Z32F
 
 // Суперсэмплинг: FBO 0 рисуется в буфер 3840x2160, а при показе сжимается до 1080p.
@@ -373,13 +373,14 @@ static GLuint NewName() { return s_nextName++; }
 // ---- буферы: данные — в видеопамяти. Кадр выполняется целиком при показе,
 // поэтому если буфер уже нужен рисованию этого кадра, а программа его меняет —
 // берём новую память (копию), старую освобождаем после показа.
-struct Buffer { void *data; size_t size; int usedFrame; };
+struct Buffer { void *data; size_t size; int usedFrame, lateFrame; };	// lateFrame — RoStation: кадр, в котором данные меняет видеокарта
 static Buffer s_buffers[65536];
 static Buffer *FindBuffer( GLuint name ) { return name && name < 65536 ? &s_buffers[name] : NULL; }
 
 // RoStation: видеопамять не кэшируется, обычное чтение из неё — порядка 100 МБ/с. movntdqa читает строками по 64 байта.
 __attribute__(( target( "sse4.1" ) )) static void CopyFromVideo( void *to, const void *from, size_t n )
 {
+	_mm_mfence();								// свои записи могли ещё не дойти до памяти
 	__m128i *d = (__m128i *)to, *s = (__m128i *)from;		// обе области выровнены на 256
 	for ( ; n >= 64; n -= 64, d += 4, s += 4 )
 	{
@@ -389,6 +390,18 @@ __attribute__(( target( "sse4.1" ) )) static void CopyFromVideo( void *to, const
 	_mm_sfence();
 	memcpy( d, s, n );
 }
+// то же для любых адресов
+static void ReadVideo( uint8_t *to, const uint8_t *from, size_t n )
+{
+	alignas( 16 ) uint8_t part[4096];
+	while ( n )
+	{
+		const size_t skip = (uintptr_t)from & 15, take = n < sizeof( part ) - skip ? n : sizeof( part ) - skip;
+		CopyFromVideo( part, from - skip, ( skip + take + 63 ) & ~(size_t)63 );	// память выделена кусками по 256
+		memcpy( to, part + skip, take );
+		to += take; from += take; n -= take;
+	}
+}
 static void BufferRealloc( Buffer *b, size_t size, bool keepData )
 {
 	void *nd = GpuAlloc( size ? size : 4, 256 );
@@ -397,14 +410,9 @@ static void BufferRealloc( Buffer *b, size_t size, bool keepData )
 	b->data = nd;
 	b->size = size;
 	b->usedFrame = -1;
+	b->lateFrame = -10;
 }
 
-// перед записью на CPU: если буфер уже в рисовании этого кадра — работаем с копией
-static void BufferBeforeWrite( Buffer *b )
-{
-	if ( b->data && b->usedFrame >= 0 && b->usedFrame >= s_frameNo - 1 )
-		BufferRealloc( b, b->size, true );
-}
 static GLuint s_boundBuffer[8];
 struct UniformRange { GLuint buffer; size_t offset, size; };		// size 0 — до конца буфера
 static UniformRange s_uniformBuffers[64];
@@ -1070,47 +1078,102 @@ static int SrcBytesPerPixel( GLenum fmt, GLenum type, const Texture *t )
 	return packed ? packed : FmtComps( fmt ) * TypeBytes( type );
 }
 
+// RoStation: команды кадра выполняются при показе. Чтобы изменить память, которая уже нужна рисованиям,
+// новые данные кладутся в данные кадра, а на место их переносит видеокарта — в своём порядке среди команд.
+static uint32_t *s_dmaEnd;
+static int s_dmaFrame = -1;
+static void DmaOpen()
+{
+	if ( s_cmd == s_dmaEnd && s_dmaFrame == s_frameNo ) return;		// после прошлого переноса ничего не рисовали
+	*s_cmd++ = Pkt3( 0x46, 1 ); *s_cmd++ = 0x10u | ( 4u << 8 );		// PS_PARTIAL_FLUSH: прежние рисования дочитали память
+	*s_cmd++ = Pkt3( 0x46, 1 ); *s_cmd++ = 0x0Fu | ( 4u << 8 );		// VS_PARTIAL_FLUSH
+	FlushCaches();
+	s_fbChanged = true;												// перед следующим рисованием сбросить кэши
+}
+static void DmaCopy( void *to, const void *from, size_t bytes )
+{
+	for ( size_t o = 0; o < bytes; )
+	{
+		const uint32_t n = (uint32_t)( bytes - o < 1024 * 1024 ? bytes - o : 1024 * 1024 );
+		const uint64_t a = (uint64_t)(uintptr_t)from + o, b = (uint64_t)(uintptr_t)to + o;
+		*s_cmd++ = 0xC0055000u; *s_cmd++ = 1u << 31;				// DMA_DATA: память -> память, CP_SYNC
+		*s_cmd++ = (uint32_t)a; *s_cmd++ = (uint32_t)( a >> 32 );
+		*s_cmd++ = (uint32_t)b; *s_cmd++ = (uint32_t)( b >> 32 );
+		*s_cmd++ = n;
+		o += n;
+	}
+	s_dmaEnd = s_cmd; s_dmaFrame = s_frameNo;
+}
+// место в данных кадра с тем же смещением от 32 байт, что и у цели; NULL — места нет
+static uint8_t *DmaSource( const void *to, size_t bytes )
+{
+	uint8_t *p = s_uploadOff + bytes + 64 <= UPLOAD_BYTES / 2 && CmdRoom( 1024 ) ? (uint8_t *)Upload( NULL, bytes + 32, 32 ) : NULL;
+	return p ? p + ( (uintptr_t)to & 31 ) : NULL;
+}
+
+static bool BufferBusy( const Buffer *b ) { return b->usedFrame >= 0 && b->usedFrame >= s_frameNo - 1; }
+// процессор будет читать буфер: дождаться переносов, которые видеокарта ещё не сделала
+static void BufferSync( Buffer *b )
+{
+	if ( b->lateFrame < s_frameNo - 1 ) return;
+	if ( CmdRoom( 1024 ) ) SubmitAndWait();
+	b->lateFrame = -10;
+}
+// перед прямой записью на CPU: если буфер уже в рисовании — работаем с копией
+static void BufferBeforeWrite( Buffer *b )
+{
+	if ( !b->data || !BufferBusy( b ) ) return;
+	BufferSync( b );
+	BufferRealloc( b, b->size, true );
+}
+// записать часть буфера; границы проверены
+static void BufferWrite( Buffer *b, size_t off, size_t size, const void *data )
+{
+	if ( !size ) return;
+	if ( BufferBusy( b ) )
+	{
+		uint8_t *to = (uint8_t *)b->data + off, *p;
+		if ( size == b->size ) BufferRealloc( b, size, false );
+		else if ( ( p = DmaSource( to, size ) ) )
+		{
+			memcpy( p, data, size );
+			DmaOpen();
+			DmaCopy( to, p, size );
+			b->usedFrame = b->lateFrame = s_frameNo;
+			s_perf.late++;
+			return;
+		}
+		else BufferBeforeWrite( b );
+	}
+	if ( b->data ) memcpy( (char *)b->data + off, data, size );
+}
+// буферы, которые программа открыла, пока они нужны рисованиям: она пишет в обычную память
+struct Mapped { size_t off; std::vector<uint8_t> bytes; };
+static std::map<Buffer *, Mapped> s_mapped;
+
 static const uint8_t *UnpackSource( const void *pixels )
 {
 	if ( s_boundBuffer[3] )		// PIXEL_UNPACK_BUFFER: pixels — смещение в буфере
 	{
 		Buffer *b = FindBuffer( s_boundBuffer[3] );
+		if ( b ) BufferSync( b );
 		return b && b->data ? (const uint8_t *)b->data + (uintptr_t)pixels : NULL;
 	}
 	return (const uint8_t *)pixels;
 }
 
-// RoStation: запись строк в текстуру. Команды кадра выполняются при показе, поэтому если текстура уже
-// нужна этому или прошлому кадру, прямая запись изменила бы и нарисованное раньше. Тогда строки
-// кладутся в данные кадра, а в текстуру их переносит видеокарта — на своём месте среди команд.
+// RoStation: запись строк в текстуру: прямо, а если текстура уже нужна этому или прошлому кадру — видеокартой.
 struct TexWriter
 {
-	bool late, begun = false;
+	bool late;
 	explicit TexWriter( const Texture *t ) : late( t->usedFrame >= s_frameNo - 1 ) {}
 	uint8_t *Row( uint8_t *dst, size_t bytes )
 	{
 		if ( !late ) return dst;
-		uint8_t *p = s_uploadOff + bytes + 64 <= UPLOAD_BYTES / 2 && CmdRoom( 1024 ) ? (uint8_t *)Upload( NULL, bytes + 32, 32 ) : NULL;
+		uint8_t *p = DmaSource( dst, bytes );
 		if ( !p ) { late = false; SubmitAndWait(); return dst; }
-		p += (uintptr_t)dst & 31;
-		if ( !begun )
-		{
-			begun = true;
-			*s_cmd++ = Pkt3( 0x46, 1 ); *s_cmd++ = 0x10u | ( 4u << 8 );	// PS_PARTIAL_FLUSH: прежние рисования дочитали текстуру
-			*s_cmd++ = Pkt3( 0x46, 1 ); *s_cmd++ = 0x0Fu | ( 4u << 8 );	// VS_PARTIAL_FLUSH
-			FlushCaches();
-			s_fbChanged = true;												// перед следующим рисованием сбросить кэш текстур
-		}
-		for ( size_t o = 0; o < bytes; )
-		{
-			const uint32_t n = (uint32_t)( bytes - o < 1024 * 1024 ? bytes - o : 1024 * 1024 );
-			const uint64_t a = (uint64_t)(uintptr_t)( p + o ), b = (uint64_t)(uintptr_t)( dst + o );
-			*s_cmd++ = 0xC0055000u; *s_cmd++ = 1u << 31;					// DMA_DATA: память -> память, CP_SYNC
-			*s_cmd++ = (uint32_t)a; *s_cmd++ = (uint32_t)( a >> 32 );
-			*s_cmd++ = (uint32_t)b; *s_cmd++ = (uint32_t)( b >> 32 );
-			*s_cmd++ = n;
-			o += n;
-		}
+		DmaOpen();
+		DmaCopy( dst, p, bytes );
 		return p;
 	}
 };
@@ -1656,6 +1719,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	if ( !GetTarget( s_drawFbo, t ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
 	if ( !CmdRoom( 600 ) ) return;
 	GLuint ibName = s_boundBuffer[1];
+	if ( indexed && ibName && p->nAttribs == 0 ) if ( Buffer *ib = FindBuffer( ibName ) ) BufferSync( ib );	// индексы прочтёт процессор
 	if ( indexed && itype == GL_UNSIGNED_BYTE )
 	{
 		// байтовых индексов загрузчик не читает: расширяем до 16 бит в данных кадра
@@ -1664,6 +1728,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 		{
 			Buffer *ib = FindBuffer( ibName );
 			uintptr_t off = (uintptr_t)indices;
+			if ( ib ) BufferSync( ib );
 			src = ib && ib->data && off + (size_t)count <= ib->size ? (const uint8_t *)ib->data + off : NULL;
 		}
 		uint16_t *wide = src ? (uint16_t *)Upload( NULL, (size_t)count * 2, 16 ) : NULL;
@@ -2069,8 +2134,8 @@ extern "C" void ps4glReport( char *out, int cap )
 	snprintf( out, cap, "%d shaders compiled in %llu ms, %d from disk; textures up to 64: %d, 256: %d, 1024: %d, larger: %d; video memory %llu MiB", s_shaderStat.built, (unsigned long long)s_shaderStat.us / 1000, s_shaderStat.cached,
 	          s_texStat[0], s_texStat[1], s_texStat[2], s_texStat[3], (unsigned long long)( s_gpuUsed >> 20 ) );
 	const size_t at = strlen( out );
-	if ( at < (size_t)cap ) snprintf( out + at, cap - at, "; %u draws, %u instanced, %llu K command words, waited %llu ms, copied %u buffers, %llu MiB", s_perf.draws, s_perf.instanced,
-	          (unsigned long long)s_perf.words >> 10, (unsigned long long)s_perf.wait / 1000, s_perf.copies, (unsigned long long)s_perf.copied >> 20 );
+	if ( at < (size_t)cap ) snprintf( out + at, cap - at, "; %u draws, %u instanced, %llu K command words, waited %llu ms, copied %u buffers, %llu MiB, changed %u in place", s_perf.draws, s_perf.instanced,
+	          (unsigned long long)s_perf.words >> 10, (unsigned long long)s_perf.wait / 1000, s_perf.copies, (unsigned long long)s_perf.copied >> 20, s_perf.late );
 	s_perf = {};
 	s_shaderStat = {};
 }
@@ -2180,6 +2245,7 @@ void glBufferData( GLenum target, GLsizeiptr size, const void *data, GLenum )
 	if ( size < 0 ) { GlError( GL_INVALID_VALUE ); return; }
 	Buffer *b = FindBuffer( s_boundBuffer[BufferSlot( target )] );
 	if ( !b ) { GlError( GL_INVALID_OPERATION ); return; }
+	s_mapped.erase( b );
 	// всегда новая память: так делает и настоящий драйвер («осиротить» старую)
 	BufferRealloc( b, (size_t)size, false );
 	if ( data && b->data ) memcpy( b->data, data, size );
@@ -2190,9 +2256,7 @@ void glBufferSubData( GLenum target, GLintptr off, GLsizeiptr size, const void *
 	Buffer *b = FindBuffer( s_boundBuffer[BufferSlot( target )] );
 	if ( !b || !b->data ) { GlError( GL_INVALID_OPERATION ); return; }
 	if ( off < 0 || size < 0 || (size_t)( off + size ) > b->size ) { GlError( GL_INVALID_VALUE ); return; }
-	if ( !data ) return;
-	BufferBeforeWrite( b );
-	if ( b->data ) memcpy( (char *)b->data + off, data, size );
+	if ( data ) BufferWrite( b, (size_t)off, (size_t)size, data );
 }
 GLenum glCheckFramebufferStatus( GLenum target )
 {
@@ -2548,6 +2612,15 @@ void glCopyBufferSubData( GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsize
 	Buffer *r = FindBuffer( s_boundBuffer[BufferSlot( rt )] ), *w = FindBuffer( s_boundBuffer[BufferSlot( wt )] );
 	if ( r && w && r->data && w->data && (size_t)( ro + size ) <= r->size && (size_t)( wo + size ) <= w->size )
 	{
+		if ( ( BufferBusy( w ) || r->lateFrame >= s_frameNo - 1 ) && size > 0 && CmdRoom( 1024 + (size_t)( size >> 20 ) * 7 ) )
+		{
+			DmaOpen();
+			s_dmaEnd = NULL;
+			DmaCopy( (char *)w->data + wo, (char *)r->data + ro, (size_t)size );
+			s_dmaEnd = NULL;									// следующий перенос может читать записанное: пусть ждёт
+			r->usedFrame = w->usedFrame = w->lateFrame = s_frameNo;
+			return;
+		}
 		BufferBeforeWrite( w );
 		if ( w->data ) memmove( (char *)w->data + wo, (char *)r->data + ro, size );
 	}
@@ -2572,6 +2645,7 @@ void glDeleteBuffers( GLsizei n, const GLuint *ids )
 	for ( GLsizei i = 0; i < n; i++ )
 	{
 		Buffer *b = FindBuffer( ids[i] );
+		if ( b ) s_mapped.erase( b );
 		if ( b && b->data ) { GpuFreeLater( b->data, b->size ); b->data = NULL; b->size = 0; }
 		if ( !ids[i] ) continue;
 		// удалённый буфер отвязывается от текущих привязок и от текущего VAO
@@ -2892,22 +2966,31 @@ void glLinkProgram( GLuint id )
 }
 void *glMapBufferRange( GLenum target, GLintptr off, GLsizeiptr len, GLbitfield access )
 {
-		Buffer *b = FindBuffer( s_boundBuffer[BufferSlot( target )] );
-	if ( b && b->data )
-	{
-		if ( access & 0x0008 )						// MAP_INVALIDATE_BUFFER_BIT: старое не нужно
-			BufferRealloc( b, b->size, false );
-		else if ( !( access & 0x0020 ) )			// без MAP_UNSYNCHRONIZED_BIT — бережём рисования кадра
-			BufferBeforeWrite( b );
-	}
-	if ( !b || !b->data || (size_t)( off + len ) > b->size )
+	Buffer *b = FindBuffer( s_boundBuffer[BufferSlot( target )] );
+	if ( !b || !b->data || off < 0 || len < 0 || (size_t)( off + len ) > b->size )
 	{
 		GlError( GL_INVALID_VALUE );
 		static int s_bad;
 		if ( s_bad++ < 5 ) ps4glLog( "ps4gl: glMapBufferRange out of range (%u, %lld+%lld)", s_boundBuffer[BufferSlot( target )], (long long)off, (long long)len );
 		return NULL;
 	}
-	return (char *)b->data + off;
+	// MAP_INVALIDATE_BUFFER_BIT или MAP_INVALIDATE_RANGE_BIT на весь буфер: старое не нужно
+	const bool all = access & 0x0008 || ( access & 0x0004 && (size_t)len == b->size );
+	if ( access & 0x0001 ) BufferSync( b );				// MAP_READ_BIT
+	if ( access & 0x0020 ) return (char *)b->data + off;	// MAP_UNSYNCHRONIZED_BIT: программа отвечает за порядок сама
+	if ( all ) { BufferRealloc( b, b->size, false ); return b->data ? (char *)b->data + off : NULL; }
+	if ( !( access & 0x0002 ) || !BufferBusy( b ) ) return (char *)b->data + off;
+	// буфер нужен рисованиям: отдаём обычную память, на место данные перенесёт видеокарта в glUnmapBuffer
+	Mapped &m = s_mapped[b];
+	m.off = (size_t)off;
+	m.bytes.resize( (size_t)len + 1 );
+	if ( !( access & 0x0004 ) )							// старое содержимое должно остаться
+	{
+		BufferSync( b );
+		ReadVideo( m.bytes.data(), (const uint8_t *)b->data + off, (size_t)len );
+		s_perf.copied += (size_t)len; s_perf.copies++;
+	}
+	return m.bytes.data();
 }
 void glPixelStorei( GLenum p, GLint v )
 {
@@ -3138,7 +3221,15 @@ void glTexSubImage3D( GLenum target, GLint level, GLint x, GLint y, GLint z, GLs
 void glUniform1f( GLint loc, GLfloat v ) { UniformWrite( loc, &v, 4, false, 0 ); }
 void glUniform1i( GLint loc, GLint v ) { UniformWrite( loc, &v, 4, true, v ); }
 void glUniform4fv( GLint loc, GLsizei count, const GLfloat *v ) { if ( v && count > 0 ) UniformWrite( loc, v, (size_t)count * 16, false, 0 ); }
-GLboolean glUnmapBuffer( GLenum ) { return GL_TRUE; }
+GLboolean glUnmapBuffer( GLenum target )
+{
+	Buffer *b = FindBuffer( s_boundBuffer[BufferSlot( target )] );
+	const auto m = s_mapped.find( b );
+	if ( m == s_mapped.end() ) return GL_TRUE;
+	if ( b->data && m->second.off + m->second.bytes.size() - 1 <= b->size ) BufferWrite( b, m->second.off, m->second.bytes.size() - 1, m->second.bytes.data() );
+	s_mapped.erase( m );
+	return GL_TRUE;
+}
 void glUseProgram( GLuint id )
 {
 	if ( id && !s_programs.count( id ) ) { GlError( GL_INVALID_VALUE ); return; }
