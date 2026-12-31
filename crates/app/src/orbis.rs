@@ -148,6 +148,14 @@ pub fn copy_file(from: &core::ffi::CStr, to: &core::ffi::CStr) -> bool {
     }
 }
 pub fn make_dir(path: &core::ffi::CStr) { unsafe { mkdir(path.as_ptr(), 0o777); } }
+/// Only this program's user may read the file, from before anything is in it.
+pub fn write_private(path: &core::ffi::CStr, b: &[u8]) -> bool {
+    extern "C" { fn fileno(f: *mut c_void) -> c_int; fn sceKernelFchmod(fd: c_int, mode: u32) -> c_int; }
+    unsafe {
+        let f = fopen(path.as_ptr(), c"w".as_ptr());
+        !f.is_null() && { let m = sceKernelFchmod(fileno(f), 0o600) >= 0; let n = if m { fwrite(b.as_ptr(), 1, b.len(), f) } else { 0 }; fclose(f) == 0 && m && n == b.len() }
+    }
+}
 pub fn remove_file(path: &core::ffi::CStr) { unsafe { unlink(path.as_ptr()); } }
 /// Replaces this process with another executable. Returns only when the system refuses.
 pub fn load_exec(path: &core::ffi::CStr) -> i32 { unsafe { sceSystemServiceLoadExec(path.as_ptr(), ptr::null()) } }

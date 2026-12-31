@@ -16,6 +16,7 @@ mod late;
 mod launch;
 mod memory;
 mod net;
+mod account;
 mod netstat;
 mod orbis;
 mod screen;

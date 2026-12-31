@@ -8,3 +8,7 @@ libroblox.so
 # Pictures and logs of the client
 screen-*.bmp
 client-log*
+# A live sign-in
+/account/
+session
+session.new

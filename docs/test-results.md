@@ -241,6 +241,14 @@ New: network numbers every 5 s for the whole game (packets, bytes, errors, pause
 
 What this says about the disconnect after 60 s: no network error was in the 0.11.9 log before it, and none of the errors above would end a session after a fixed time. The connection is not known to be at fault. Whether anything changes needs a game on the console.
 
+## 0.12.2: the sign-in is kept, 31.12.2026
+
+Checked in the emulator only. The client keeps its cookies in memory and expects its Android side to store them; RoStation did not, so each start asked for a new code. Now they are written to `/data/rostation/account/session` 2 s after signing in and looked at every 15 s, and given back to the client before its menu starts. Signing out in Roblox, or Roblox ending the session, deletes the file.
+
+With made-up cookies and the unmodified library: the client had 2 of 2 after setting them, 8 of 8 after reading them back from the file, and the file was gone after signing out. A real account was not tried yet.
+
+The file is a live session and not encrypted. Whoever can read the console's files, also over an open FTP server, can use it. It is never logged and never leaves the console by RoStation's doing.
+
 ## The limit: Roblox ends the session
 
 Seen with 0.11.4 on 31.12.2026, twice in the same place: the client joins, plays, and is disconnected about 61 s after joining, with

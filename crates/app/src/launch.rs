@@ -39,7 +39,7 @@ const NAMES: [&str; 7] = ["nativeAppBridgeV2StartGameWithParam", "nativeOnExperi
     "nativeOnFragmentStop", "nativeAppBridgeV2LeaveGame", "nativeAppBridgeV2UpdateSurfaceAppWithPlatformParams"];
 
 /// Belongs to the thread that plays the main thread of the Android application.
-pub struct Launch { calls: [usize; 7], user: usize, playing: bool }
+pub struct Launch { calls: [usize; 7], user: usize, playing: bool, account: crate::account::Account }
 impl Launch {
     /// Before the menu starts.
     pub fn new(lib: &Library) -> Self {
@@ -49,7 +49,14 @@ impl Launch {
         else { run("listening for Play", |e, n| unsafe { cordial_messagebus_subscribe(bus, c"Game.launch".as_ptr(), asked, e, n) }); }
         unsafe { cordial_identity_set_sinks(signed_in, signed_out) }
         let user = lib.symbol("Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetUserId").map_or(0, |p| p as usize);
-        Self { calls, user, playing: false }
+        let mut l = Self { calls, user, playing: false, account: crate::account::Account::new(lib) };
+        if let Some(who) = l.account.restore() { publish(&who); l.tell_user() }
+        l
+    }
+    fn tell_user(&self) {
+        if let Some(id) = USER.with(|u| u.take()) {
+            if self.user != 0 { run("nativeSetUserId", |e, n| unsafe { cordial_call_static_strings(self.user, c"com/roblox/engine/jni/NativeSettingsInterface".as_ptr(), [id.as_ptr()].as_ptr(), 1, e, n) }); }
+        }
     }
     fn bare(&self, which: &[usize]) {
         for &i in which { if self.calls[i] != 0 { run(NAMES[i], |e, n| unsafe { cordial_appbridge_call_bare(self.calls[i], e, n) }); } }
@@ -61,9 +68,8 @@ impl Launch {
             static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
             if N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 150 { signed_in(c"{\"username\":\"check\",\"userId\":1,\"displayName\":\"check\",\"isUnder13\":false}".as_ptr()); asked(c"{\"placeId\":1818,\"joinAttemptOrigin\":\"check\"}".as_ptr()) }
         }
-        if let Some(id) = USER.with(|u| u.take()) {
-            if self.user != 0 { run("nativeSetUserId", |e, n| unsafe { cordial_call_static_strings(self.user, c"com/roblox/engine/jni/NativeSettingsInterface".as_ptr(), [id.as_ptr()].as_ptr(), 1, e, n) }); }
-        }
+        self.tell_user();
+        self.account.step();
         for json in ASKED.with(core::mem::take) {
             let Some((values, names)) = parse(&json) else { log(&format!("game: Play sent {} bytes that are not understood", json.len())); continue };
             // Names only: the values can hold invitations.
@@ -123,7 +129,7 @@ fn string(b: &[u8], at: &mut usize) -> Option<String> {
 }
 
 /// The keys and values of one flat JSON object; numbers and nested values as they are written.
-fn fields(json: &str) -> Option<Vec<(String, String)>> {
+pub fn fields(json: &str) -> Option<Vec<(String, String)>> {
     let b = json.as_bytes();
     let (mut all, mut at) = (Vec::new(), 0);
     let skip = |at: &mut usize| while b.get(*at).is_some_and(|c| c.is_ascii_whitespace()) { *at += 1 };
@@ -166,20 +172,23 @@ fn parse(json: &str) -> Option<(Values, Vec<String>)> {
     (v.1[0] > 0).then_some((v, names))
 }
 
-/// Roblox tells the Java side who signed in, and asks it again when a game starts. Kept in memory only, never logged.
+/// Roblox tells the Java side who signed in, and asks it again when a game starts. Never logged.
 extern "C" fn signed_in(json: *const c_char) {
     if json.is_null() { return }
     let s = unsafe { CStr::from_ptr(json) }.to_string_lossy();
-    let all = fields(&s).unwrap_or_default();
+    if publish(&s) { crate::account::signed_in(&s); log("account: signed in") }
+}
+fn publish(s: &str) -> bool {
+    let all = fields(s).unwrap_or_default();
     let get = |k: &str| all.iter().find(|f| f.0 == k).map_or("", |f| &f.1);
     let (id, name) = (get("userId").parse().unwrap_or(0i64), CString::new(get("username")).unwrap_or_default());
-    if id <= 0 || name.is_empty() { return log("account: signed in, but the message does not say who") }
+    if id <= 0 || name.is_empty() { log("account: the message does not say who signed in"); return false }
     let shown = CString::new(get("displayName")).unwrap_or_default();
     unsafe { cordial_identity_publish(id, name.as_ptr(), shown.as_ptr(), get("membershipType").parse().unwrap_or(0), (get("isUnder13") == "true") as c_int, (get("hasRobloxSubscription") == "true") as c_int) }
     USER.with(|u| *u = CString::new(format!("{id}")).ok());
-    log("account: signed in");
+    true
 }
-extern "C" fn signed_out() { unsafe { cordial_identity_clear() } log("account: signed out") }
+extern "C" fn signed_out() { crate::account::signed_out(); unsafe { cordial_identity_clear() } log("account: signed out") }
 /// The number of the new user, until `step` has passed it to the client.
 static USER: Locked<Option<CString>> = Locked::new(None);
 
