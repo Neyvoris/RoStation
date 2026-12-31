@@ -6,7 +6,9 @@
 extern crate alloc;
 mod bionic;
 mod gl;
+mod memory;
 mod orbis;
+mod threads;
 mod update;
 use alloc::{ffi::CString, format, string::String, vec::Vec};
 use android_loader::{Image, Memory, Prot};
@@ -142,6 +144,10 @@ fn client_test() -> Result<String, String> {
     let t0 = orbis::now_us();
     let tests = bionic::selftest().map_err(|n| format!("C library check failed: {n}"))?;
     log(&format!("C library: {tests} checks passed, {} functions passed on", bionic::PASSED_ON));
+    let tests = threads::selftest().map_err(|n| format!("thread check failed: {n}"))?;
+    log(&format!("threads and locks: {tests} checks passed"));
+    let tests = memory::selftest().map_err(|n| format!("memory check failed: {n}"))?;
+    log(&format!("memory: {tests} checks passed"));
     log("client library: reading");
     let (file, n, len) = orbis::map_file(c"/data/rostation/client/libroblox.so")?;
     let t1 = orbis::now_us();

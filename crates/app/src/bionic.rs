@@ -6,11 +6,16 @@
 //! - `long double` is 128-bit on Android x86-64 and 80-bit here (`roundl`, `llroundl`, `strtold_l`);
 //! - `wchar_t` is 32-bit on Android and 16-bit in this C library, so its `wcs*` and `mbs*`
 //!   functions cannot be used;
-//! - error numbers, `struct stat`, sockets, signals and thread objects have other layouts or values.
+//! - error numbers, `struct stat`, sockets and signals have other layouts or values;
+//! - threads are in `threads.rs` and memory mappings in `memory.rs`.
 #![allow(clashing_extern_declarations)]
 use crate::orbis;
 use alloc::format;
 use core::ffi::{c_char, c_int, c_long, c_void};
+
+/// Android name to address of the function here.
+macro_rules! table { ($name:ident; $($n:literal => $f:expr),* $(,)?) => { match $name { $($n => Some($f as *const () as usize),)* _ => None } } }
+pub(crate) use table;
 
 macro_rules! same { ($($n:ident)*) => {
     /// Only addresses are needed. Declaring these names would clash with the typed declarations.
@@ -31,7 +36,6 @@ same! {
     atof atoi atol atoll bsearch isspace ldiv qsort rand snprintf srand sscanf strtod strtof strtol strtoll strtoul strtoull
     tolower vsnprintf vsscanf
     difftime gmtime gmtime_r mktime strftime time
-    pthread_create pthread_join pthread_self pthread_equal
     __cxa_thread_atexit_impl __android_log_print
 }
 
@@ -106,7 +110,7 @@ unsafe extern "C" fn stack_chk_fail() -> ! { orbis::log("Android code: stack cor
 static STACK_GUARD: usize = 0;
 
 /// Android numbers of the clocks on the left.
-unsafe extern "C" fn clock_gettime(id: c_int, t: *mut [c_long; 2]) -> c_int {
+pub unsafe extern "C" fn clock_gettime(id: c_int, t: *mut [c_long; 2]) -> c_int {
     let own = match id { 0 | 5 => 0, 1 | 4 | 6 | 7 => 4, 2 => 15, 3 => 14, _ => return -1 };
     if sceKernelClockGettime(own, t) < 0 { -1 } else { 0 }
 }
@@ -157,8 +161,7 @@ extern "C" fn cxa_finalize(_d: *mut c_void) {}
 extern "C" fn page_size() -> c_int { 0x4000 }
 
 pub fn symbol(name: &str) -> Option<usize> {
-    macro_rules! own { ($($n:literal => $f:expr),* $(,)?) => { match name { $($n => Some($f as *const () as usize),)* _ => None } } }
-    own! {
+    table! { name;
         "__memcpy_chk" => memcpy_chk, "__memmove_chk" => memmove_chk, "__memset_chk" => memset_chk, "__strlen_chk" => strlen_chk,
         "__strcpy_chk" => strcpy_chk, "__strcat_chk" => strcat_chk, "__strncpy_chk" => strncpy_chk, "__strncpy_chk2" => strncpy_chk2,
         "__strchr_chk" => strchr_chk, "__vsnprintf_chk" => vsnprintf_chk, "__vsprintf_chk" => vsprintf_chk,
@@ -172,7 +175,7 @@ pub fn symbol(name: &str) -> Option<usize> {
         "towlower_l" => towlower_l, "towupper_l" => towupper_l,
         "wcslen" => wcslen, "wmemchr" => wmemchr, "wmemcmp" => wmemcmp, "btowc" => btowc, "wctob" => wctob,
         "__ctype_get_mb_cur_max" => mb_cur_max, "__cxa_atexit" => cxa_atexit, "__cxa_finalize" => cxa_finalize,
-    }.or_else(|| passed_on(name))
+    }.or_else(|| passed_on(name)).or_else(|| crate::threads::symbol(name)).or_else(|| crate::memory::symbol(name))
 }
 
 /// Calls the functions the way Android code does, through their addresses, and checks known answers.
