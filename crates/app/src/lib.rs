@@ -156,9 +156,6 @@ fn client_test() -> Result<String, String> {
     log(&format!("memory: {tests} checks passed"));
     let tests = files::selftest().map_err(|n| format!("file check failed: {n}"))?;
     log(&format!("files: {tests} checks passed"));
-    // The console may lack some of the network functions. That is worth knowing, not worth stopping for.
-    match net::selftest() { Ok(n) => log(&format!("network: {n} checks passed")), Err(e) => log(&format!("network check failed: {e}")) }
-    log(&format!("network: {}", net::dns_test()));
     let tests = text::selftest().map_err(|n| format!("text check failed: {n}"))? + system::selftest().map_err(|n| format!("system check failed: {n}"))?;
     log(&format!("text and system: {tests} checks passed"));
     log("client library: reading");
@@ -186,7 +183,32 @@ fn client_test() -> Result<String, String> {
         Ok(s)
     })();
     unsafe { orbis::Mem.unmap(file, len) }
+    network_test();
     r
+}
+
+/// The network checks, last and on a thread of their own: a call that never returns must not stop
+/// the picture. Every step is logged before it runs, so the log names the one that failed.
+fn network_test() {
+    use core::sync::atomic::{AtomicU8, Ordering::SeqCst};
+    static STATE: AtomicU8 = AtomicU8::new(0); // 1 running, 2 finished
+    extern "C" fn run(_: *mut u8) -> *mut u8 {
+        match net::selftest() { Ok(n) => log(&format!("network: {n} checks passed")), Err(e) => log(&format!("network check failed: {e}")) }
+        log(&format!("network: {}", net::dns_test()));
+        STATE.store(2, SeqCst);
+        core::ptr::null_mut()
+    }
+    extern "C" { fn pthread_attr_init(a: *mut usize) -> i32; fn pthread_attr_setstacksize(a: *mut usize, n: usize) -> i32; fn pthread_detach(t: usize) -> i32; }
+    if STATE.swap(1, SeqCst) == 1 { log("network check: the earlier one is still running"); return }
+    unsafe {
+        let (mut at, mut t) = (0usize, 0usize);
+        pthread_attr_init(&mut at);
+        pthread_attr_setstacksize(&mut at, 1 << 20);
+        if pthread_create(&mut t, (&raw const at).cast(), run, core::ptr::null_mut()) != 0 { STATE.store(0, SeqCst); log("network check: no thread"); return }
+        pthread_detach(t);
+    }
+    for _ in 0..150 { if STATE.load(SeqCst) == 2 { return } orbis::sleep_us(100_000) }
+    log("network check: no end after 15 s, the last step above is stuck");
 }
 
 #[derive(Default)]

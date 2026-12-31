@@ -136,7 +136,7 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
     match cmd {
         0..=2 => done(sceKernelFcntl(fd, cmd, arg)),
         3 => { let r = done(sceKernelFcntl(fd, 3, 0usize)); if r < 0 { r } else { to_android(r) } }
-        4 => done(sceKernelFcntl(fd, 4, to_ps4(arg as c_int) as usize)),
+        4 => { let r = done(sceKernelFcntl(fd, 4, to_ps4(arg as c_int) as usize)); net::nonblocking(fd, arg & 0x800 != 0); r }
         // Record locks only work between processes, and there is one.
         5 => { *(arg as *mut i16) = 2; 0 }
         6 | 7 => 0,

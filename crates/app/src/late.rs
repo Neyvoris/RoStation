@@ -41,6 +41,8 @@ pub unsafe fn find(l: Lib, name: &str, cache: &AtomicUsize) -> usize {
     let h = handle(l);
     let r = if h > 0 { sceKernelDlsym(h, name.as_ptr().cast(), &mut a) } else { h };
     if r < 0 || a == 0 { orbis::log(&format!("system function {} is not available, {r:#x}", &name[..name.len() - 1])); a = 1 }
+    // A crash inside the call that follows then shows its name as the last line.
+    else { orbis::log(&format!("system function {}: first use", &name[..name.len() - 1])) }
     cache.store(a, Release);
     a
 }

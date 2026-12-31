@@ -84,9 +84,18 @@ unsafe fn to_android(a: &mut Addr, len: u32, o: *mut u8, n: *mut u32) {
 }
 
 unsafe fn prepare(fd: c_int, kind: c_int) {
+    mark(&SOCKETS, fd, true);
     let one = 1;
     k_setsockopt(fd, 0xffff, 0x800, (&raw const one).cast(), 4); // a closed peer is an error, not a signal
     if kind & 0x800 != 0 { files::fcntl(fd, 4, 0x802); }
+}
+/// PS4 sockets have an option of their own for not waiting, SO_NBIO. `fcntl` sets it as well, because
+/// a console that ignores O_NONBLOCK on sockets would wait for ever in `accept`.
+pub unsafe fn nonblocking(fd: c_int, on: bool) {
+    if !bit(&SOCKETS, fd) { return }
+    let (on, e) = (on as c_int, *__error());
+    k_setsockopt(fd, 0xffff, 0x1200, (&raw const on).cast(), 4);
+    *__error() = e;
 }
 unsafe extern "C" fn socket(d: c_int, kind: c_int, p: c_int) -> c_int {
     if d != 1 && d != 2 { return fail(97) }
@@ -205,6 +214,7 @@ static TABLE: Locked<BTreeMap<c_int, Virtual>> = Locked::new(BTreeMap::new());
 /// One bit for each descriptor in the table, and one for each that some `epoll` watches.
 static OURS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static WATCHED: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static SOCKETS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 fn bit(b: &[AtomicU64; 16], fd: c_int) -> bool { (0..1024).contains(&fd) && b[fd as usize / 64].load(Acquire) >> (fd % 64) & 1 != 0 }
 fn mark(b: &[AtomicU64; 16], fd: c_int, on: bool) { if (0..1024).contains(&fd) { let m = 1 << (fd % 64); if on { b[fd as usize / 64].fetch_or(m, AcqRel); } else { b[fd as usize / 64].fetch_and(!m, AcqRel); } } }
 
@@ -266,6 +276,7 @@ pub unsafe fn write(fd: c_int, p: *const c_void, n: usize) -> Option<isize> {
     Some(if good { 8 } else { fail(22) as isize })
 }
 pub unsafe fn closed(fd: c_int) {
+    mark(&SOCKETS, fd, false);
     if bit(&OURS, fd) {
         mark(&OURS, fd, false);
         if let Some(Virtual::Event { write_end, .. } | Virtual::Timer { write_end, .. } | Virtual::Epoll { write_end, .. }) = TABLE.with(|t| t.remove(&fd)) { sceKernelClose(write_end); }
@@ -531,7 +542,7 @@ pub fn symbol(name: &str) -> Option<usize> {
 
 pub fn selftest() -> Result<usize, String> {
     let mut n = 0;
-    macro_rules! want { ($n:literal, $e:expr) => { if !$e { return Err(format!("{}, errno {}", $n, *__error())) } n += 1; } }
+    macro_rules! want { ($n:literal, $e:expr) => { let e = *__error(); orbis::log(concat!("network step: ", $n)); *__error() = e; if !$e { return Err(format!("{}, errno {}", $n, *__error())) } n += 1; } }
     unsafe {
         let _ = code(0);
         let ev = |events: u32, data: u64| { let mut b = [0u8; 12]; b[..4].copy_from_slice(&events.to_le_bytes()); b[4..].copy_from_slice(&data.to_le_bytes()); b };
