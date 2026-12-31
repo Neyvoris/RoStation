@@ -7,7 +7,8 @@
 //! - `wchar_t` is 32-bit on Android and 16-bit in this C library, so its `wcs*` and `mbs*`
 //!   functions cannot be used;
 //! - error numbers, `struct stat`, sockets and signals have other layouts or values;
-//! - threads are in `threads.rs` memory mappings in `memory.rs`, files in `files.rs`.
+//! - threads are in `threads.rs` memory mappings in `memory.rs`, files in `files.rs`, sockets in `net.rs`,
+//!   characters in `text.rs` and the rest in `system.rs`.
 #![allow(clashing_extern_declarations)]
 use crate::orbis;
 use alloc::format;
@@ -36,6 +37,7 @@ same! {
     atof atoi atol atoll bsearch isspace ldiv qsort rand snprintf srand sscanf strtod strtof strtol strtoll strtoul strtoull
     tolower vsnprintf vsscanf
     difftime gmtime gmtime_r mktime strftime time
+    localtime localtime_r tzset tzname timezone daylight localeconv getopt_long optarg optind setjmp longjmp
     __cxa_thread_atexit_impl __android_log_print
 }
 
@@ -175,7 +177,7 @@ pub fn symbol(name: &str) -> Option<usize> {
         "towlower_l" => towlower_l, "towupper_l" => towupper_l,
         "wcslen" => wcslen, "wmemchr" => wmemchr, "wmemcmp" => wmemcmp, "btowc" => btowc, "wctob" => wctob,
         "__ctype_get_mb_cur_max" => mb_cur_max, "__cxa_atexit" => cxa_atexit, "__cxa_finalize" => cxa_finalize,
-    }.or_else(|| passed_on(name)).or_else(|| crate::threads::symbol(name)).or_else(|| crate::memory::symbol(name)).or_else(|| crate::files::symbol(name))
+    }.or_else(|| passed_on(name)).or_else(|| crate::threads::symbol(name)).or_else(|| crate::memory::symbol(name)).or_else(|| crate::files::symbol(name)).or_else(|| crate::net::symbol(name)).or_else(|| crate::text::symbol(name)).or_else(|| crate::system::symbol(name))
 }
 
 /// Calls the functions the way Android code does, through their addresses, and checks known answers.

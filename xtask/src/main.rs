@@ -72,7 +72,7 @@ fn pkg(d: &Dirs, selftest: bool) -> R {
         .arg("-o").arg(&elf).arg(format!("-L{}", tc.join("lib").display())).args(&objs)
         .arg(d.root.join("target/x86_64-unknown-freebsd/release/librostation_app.a"))
         .arg(sc.join("libglslang.a")).arg(sc.join("libpsbc.a"))
-        .args(["-lc", "-lkernel", "-lc++", "-lSceVideoOut", "-lSceGnmDriver", "-lSceSystemService", "-lSceUserService", "-lScePad"])
+        .args(["-lc", "-lkernel", "-lc++", "-lSceVideoOut", "-lSceGnmDriver", "-lSceSystemService", "-lSceUserService", "-lScePad", "-lSceNet"])
         .arg(tc.join("lib/crt1.o")))?;
     if selftest {
         let (fself, out) = (tc.join("bin").join(if cfg!(windows) { "windows/create-fself.exe" } else { "linux/create-fself" }), d.build.join("selftest"));
@@ -80,7 +80,7 @@ fn pkg(d: &Dirs, selftest: bool) -> R {
         return run(Command::new(fself).arg(format!("-in={}", elf.display())).arg(format!("-out={}", out.join("app.oelf").display()))
             .arg(format!("-eboot={}", out.join("eboot.bin").display())).args(["--paid", "0x3800000000000011"]));
     }
-    run(Command::new(python()).arg(gl.join("tools/mkpkg.py")).arg(&elf).args(["--title", "RoStation Probe", "--title-id", "RSTN00001", "--label", "ROSTATIONPROBE00", "--version", "01.07"])
+    run(Command::new(python()).arg(gl.join("tools/mkpkg.py")).arg(&elf).args(["--title", "RoStation Probe", "--title-id", "RSTN00001", "--label", "ROSTATIONPROBE00", "--version", "01.08"])
         .arg("-o").arg(d.build.join("pkg")).env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1"))
 }
 

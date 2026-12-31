@@ -8,7 +8,10 @@ mod bionic;
 mod files;
 mod gl;
 mod memory;
+mod net;
 mod orbis;
+mod system;
+mod text;
 mod threads;
 mod update;
 use alloc::{ffi::CString, format, string::String, vec::Vec};
@@ -151,6 +154,10 @@ fn client_test() -> Result<String, String> {
     log(&format!("memory: {tests} checks passed"));
     let tests = files::selftest().map_err(|n| format!("file check failed: {n}"))?;
     log(&format!("files: {tests} checks passed"));
+    let tests = net::selftest().map_err(|n| format!("network check failed: {n}"))?;
+    log(&format!("network: {tests} checks passed; {}", net::dns_test()));
+    let tests = text::selftest().map_err(|n| format!("text check failed: {n}"))? + system::selftest().map_err(|n| format!("system check failed: {n}"))?;
+    log(&format!("text and system: {tests} checks passed"));
     log("client library: reading");
     let (file, n, len) = orbis::map_file(c"/data/rostation/client/libroblox.so")?;
     let t1 = orbis::now_us();
@@ -166,6 +173,10 @@ fn client_test() -> Result<String, String> {
         // Read one byte of every page: all of it must be there.
         let sum = (0..lib.span).step_by(0x4000).fold(0u32, |a, i| a.wrapping_add(unsafe { lib.base.add(i).read_volatile() } as u32));
         log(&format!("client library: mapped at {:p}, page checksum {sum:#x}, flexible free {:?} MiB", lib.base, orbis::flexible_memory().map(|n| n >> 20)));
+        system::set_library(lib.base as usize, lib.span);
+        let headers = system::headers_test();
+        system::set_library(0, 0);
+        log(&format!("client library: program headers for the unwinder {headers:?}"));
         let s = format!("{} MiB mapped, {} relocations, read {} ms, load {} ms; {} of {} functions missing, not started",
             lib.span >> 20, lib.relocations, (t1 - t0) / 1000, (t2 - t1) / 1000, missing.borrow().len(), imports.len());
         unsafe { orbis::Mem.unmap(lib.base, lib.span) }

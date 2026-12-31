@@ -115,9 +115,9 @@ unsafe extern "C" fn mutex_init(m: P, a: *const c_long) -> c_int {
     mutex(m).err().unwrap_or(0)
 }
 unsafe extern "C" fn mutex_destroy(m: P) -> c_int { destroy(m, scePthreadMutexDestroy) }
-unsafe extern "C" fn mutex_lock(m: P) -> c_int { code(scePthreadMutexLock(ok!(mutex(m)))) }
+pub unsafe extern "C" fn mutex_lock(m: P) -> c_int { code(scePthreadMutexLock(ok!(mutex(m)))) }
 unsafe extern "C" fn mutex_trylock(m: P) -> c_int { code(scePthreadMutexTrylock(ok!(mutex(m)))) }
-unsafe extern "C" fn mutex_unlock(m: P) -> c_int { code(scePthreadMutexUnlock(ok!(mutex(m)))) }
+pub unsafe extern "C" fn mutex_unlock(m: P) -> c_int { code(scePthreadMutexUnlock(ok!(mutex(m)))) }
 unsafe extern "C" fn attr_zero(a: *mut c_long) -> c_int { *a = 0; 0 }
 unsafe extern "C" fn mutexattr_settype(a: *mut c_long, t: c_int) -> c_int { if !(0..=2).contains(&t) { return EINVAL } *a = *a & !3 | t as c_long; 0 }
 
@@ -132,9 +132,9 @@ unsafe extern "C" fn cond_init(c: P, a: *const c_long) -> c_int {
 unsafe extern "C" fn condattr_setclock(a: *mut c_long, id: c_int) -> c_int { if !(0..=1).contains(&id) { return EINVAL } *a = *a & !2 | (id as c_long) << 1; 0 }
 unsafe extern "C" fn cond_destroy(c: P) -> c_int { destroy(c, scePthreadCondDestroy) }
 unsafe extern "C" fn cond_signal(c: P) -> c_int { code(scePthreadCondSignal(ok!(cond(c)))) }
-unsafe extern "C" fn cond_broadcast(c: P) -> c_int { code(scePthreadCondBroadcast(ok!(cond(c)))) }
-unsafe extern "C" fn cond_wait(c: P, m: P) -> c_int { code(scePthreadCondWait(ok!(cond(c)), ok!(mutex(m)))) }
-unsafe extern "C" fn cond_timedwait(c: P, m: P, t: *const [c_long; 2]) -> c_int {
+pub unsafe extern "C" fn cond_broadcast(c: P) -> c_int { code(scePthreadCondBroadcast(ok!(cond(c)))) }
+pub unsafe extern "C" fn cond_wait(c: P, m: P) -> c_int { code(scePthreadCondWait(ok!(cond(c)), ok!(mutex(m)))) }
+pub unsafe extern "C" fn cond_timedwait(c: P, m: P, t: *const [c_long; 2]) -> c_int {
     let [s, ns] = *t;
     if !(0..1_000_000_000).contains(&ns) { return EINVAL }
     let mut now = [0; 2];
@@ -193,7 +193,7 @@ unsafe extern "C" fn join(t: P, r: *mut P) -> c_int { code(scePthreadJoin(t, r))
 unsafe extern "C" fn detach(t: P) -> c_int { code(scePthreadDetach(t)) }
 extern "C" fn equal(a: P, b: P) -> c_int { (a == b) as c_int }
 unsafe extern "C" fn getattr_np(t: P, a: P) -> c_int { let r = scePthreadAttrInit(a); code(if r < 0 { r } else { scePthreadAttrGet(t, a) }) }
-unsafe extern "C" fn setname(t: P, n: *const c_char) -> c_int { if CStr::from_ptr(n).count_bytes() > 15 { 34 } else { code(scePthreadRename(t, n)) } }
+pub unsafe extern "C" fn setname(t: P, n: *const c_char) -> c_int { if CStr::from_ptr(n).count_bytes() > 15 { 34 } else { code(scePthreadRename(t, n)) } }
 
 // An Android app runs with ordinary scheduling, priority 0, and may not ask for more.
 unsafe extern "C" fn getsched(_t: P, policy: *mut c_int, p: *mut c_int) -> c_int { *policy = 0; *p = 0; 0 }

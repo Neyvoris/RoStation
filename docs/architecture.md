@@ -32,3 +32,6 @@
 - `crates/app/src/threads.rs`: потоки, блокировки, семафоры. Объект PS4 создаётся при первом использовании и хранится внутри объекта Android. Ошибки переводятся в номера Android.
 - `crates/app/src/memory.rs`: `mmap` и подобные. Память берётся из direct memory, потому что flexible memory после загрузки библиотеки остаётся около 170 МиБ. `PROT_NONE` занимает только адреса. Исполняемая память через `mmap` не выдаётся.
 - `crates/app/src/files.rs`: файлы. Для Android-кода корень `/` это `/data/rostation/root`, выйти из него через `..` нельзя.
+- `crates/app/src/net.rs`: сокеты и ожидание событий.
+- `crates/app/src/text.rs`: UTF-8, 32-битные символы, тексты ошибок. 128-битные числа `long double` обрабатывает `native/varargs.c`.
+- `crates/app/src/system.rs`: сигналы, свойства, `dlopen`, `futex`, завершение программы.

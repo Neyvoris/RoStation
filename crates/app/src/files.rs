@@ -5,7 +5,7 @@
 //! Files of a real Android system, such as `/proc/cpuinfo`, are simply absent.
 //! Standard output and error go to the log. The current directory is `/`.
 #![allow(clashing_extern_declarations)]
-use crate::{memory::now_tv, orbis, threads::{android_error, code, fail}};
+use crate::{memory::now_tv, net, orbis, threads::{android_error, code, fail}};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{ffi::{c_char, c_int, c_long, c_void, CStr}, ptr, sync::atomic::{AtomicU32, Ordering::*}};
 
@@ -109,10 +109,10 @@ unsafe extern "C" fn open(p: S, flags: c_int, mode: u32) -> c_int {
     if r < 0 { missing(p, *__error()) }
     r
 }
-unsafe extern "C" fn close(fd: c_int) -> c_int { done(sceKernelClose(fd)) }
-unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { long(sceKernelRead(fd, p, n)) }
-unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } long(sceKernelWrite(fd, p, n)) }
-unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize { long(sceKernelWritev(fd, v, n)) }
+pub unsafe extern "C" fn close(fd: c_int) -> c_int { net::closed(fd); done(sceKernelClose(fd)) }
+pub unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { if let Some(r) = net::read(fd, p, n) { return r } let r = long(sceKernelRead(fd, p, n)); net::touched(fd, false); r }
+pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(sceKernelWrite(fd, p, n)); net::touched(fd, true); r }
+unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize { let r = long(sceKernelWritev(fd, v, n)); net::touched(fd, true); r }
 unsafe extern "C" fn pread(fd: c_int, p: P, n: usize, at: i64) -> isize { long(k_pread(fd, p, n, at)) }
 unsafe extern "C" fn pwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize { long(sceKernelPwrite(fd, p, n, at)) }
 unsafe extern "C" fn lseek(fd: c_int, at: i64, from: c_int) -> i64 { long(sceKernelLseek(fd, at, from) as isize) as i64 }
@@ -132,7 +132,7 @@ unsafe extern "C" fn fallocate(fd: c_int, at: i64, n: i64) -> c_int {
     if r >= 0 && s.size < at + n { r = sceKernelFtruncate(fd, at + n) }
     code(r)
 }
-unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
+pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
     match cmd {
         0..=2 => done(sceKernelFcntl(fd, cmd, arg)),
         3 => { let r = done(sceKernelFcntl(fd, 3, 0usize)); if r < 0 { r } else { to_android(r) } }
@@ -249,10 +249,10 @@ unsafe extern "C" fn fclose(f: P) -> c_int { if is_std(f) { 0 } else { c_fclose(
 unsafe extern "C" fn fflush(f: P) -> c_int { if is_std(f) { 0 } else { let r = c_fflush(f); if r != 0 { translate() } r } }
 unsafe extern "C" fn fread(p: P, s: usize, n: usize, f: P) -> usize { if is_std(f) { 0 } else { c_fread(p, s, n, f) } }
 unsafe extern "C" fn fread_chk(p: P, s: usize, n: usize, f: P, cap: usize) -> usize { fits(s.saturating_mul(n), cap); fread(p, s, n, f) }
-unsafe extern "C" fn fwrite(p: *const c_void, s: usize, n: usize, f: P) -> usize { if is_std(f) { say(p.cast(), s * n); return n } let r = c_fwrite(p, s, n, f); if r < n { translate() } r }
+pub unsafe extern "C" fn fwrite(p: *const c_void, s: usize, n: usize, f: P) -> usize { if is_std(f) { say(p.cast(), s * n); return n } let r = c_fwrite(p, s, n, f); if r < n { translate() } r }
 unsafe extern "C" fn fwrite_chk(p: *const c_void, s: usize, n: usize, f: P, cap: usize) -> usize { fits(s.saturating_mul(n), cap); fwrite(p, s, n, f) }
-unsafe extern "C" fn fgetc(f: P) -> c_int { if is_std(f) { -1 } else { c_fgetc(f) } }
-unsafe extern "C" fn ungetc(c: c_int, f: P) -> c_int { if is_std(f) { -1 } else { c_ungetc(c, f) } }
+pub unsafe extern "C" fn fgetc(f: P) -> c_int { if is_std(f) { -1 } else { c_fgetc(f) } }
+pub unsafe extern "C" fn ungetc(c: c_int, f: P) -> c_int { if is_std(f) { -1 } else { c_ungetc(c, f) } }
 unsafe extern "C" fn fgets(p: *mut c_char, n: c_int, f: P) -> *mut c_char { if is_std(f) { ptr::null_mut() } else { c_fgets(p, n, f) } }
 unsafe extern "C" fn fputc(c: c_int, f: P) -> c_int { let b = c as u8; if fwrite((&raw const b).cast(), 1, 1, f) == 1 { b as c_int } else { -1 } }
 unsafe extern "C" fn fputs(s: S, f: P) -> c_int { let n = CStr::from_ptr(s).count_bytes(); if fwrite(s.cast(), 1, n, f) == n { 1 } else { -1 } }

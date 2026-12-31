@@ -168,7 +168,7 @@ unsafe extern "C" fn mremap(a: usize, old: usize, new: usize, flags: c_int) -> i
 extern "C" fn nothing_to_do(_a: usize, _n: usize, _f: c_int) -> c_int { 0 }
 
 /// The largest free block of direct memory, which is what one mapping can get.
-fn free_memory() -> usize {
+pub fn free_memory() -> usize {
     let (mut at, mut n) = (0, 0);
     if unsafe { sceKernelAvailableDirectMemorySize(0, orbis::direct_memory(), PAGE, &mut at, &mut n) } < 0 { 0 } else { n }
 }
