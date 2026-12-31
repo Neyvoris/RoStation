@@ -7,6 +7,7 @@ extern crate alloc;
 mod bionic;
 mod client;
 mod files;
+mod pad;
 mod gl;
 #[cfg_attr(feature = "no-gpu-selftest", allow(dead_code))]
 mod late;
@@ -335,10 +336,15 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
     unsafe { gl::ps4glSetLogCallback(gl_log); gl::ps4glWithoutGpu(); log(&format!("selftest: OpenGL driver {}", gl::ps4glInit(512 << 20))); }
     screen::no_scene();
     REAL.store(true, SeqCst);
+    orbis::log_in_background();
+    net::try_connection();
     es3(); // without a GPU only the errors tell something, not the colours
     start::begin();
     for _ in 0..200 { orbis::sleep_us(200_000); if start::over() { break } }
-    orbis::sleep_us(20_000_000);
+    // A controller that presses cross and moves the left stick.
+    let mut p: orbis::PadData = unsafe { core::mem::zeroed() };
+    (p.left, p.right) = ([128, 128], [128, 128]);
+    for i in 0..200 { p.buttons = if i / 5 % 4 == 1 { 0x4000 } else { 0 }; p.left[1] = if i / 5 % 4 == 3 { 255 } else { 128 }; pad::store(Some(p)); orbis::sleep_us(100_000) }
     REAL.store(false, SeqCst);
     log(&format!("selftest: Roblox code: {}", start::status()));
     log(&format!("selftest: exec memory {:?}", exec_test(0x4000)));
@@ -405,7 +411,7 @@ pub extern "C" fn main() -> i32 {
     let mut client = String::from("not tested: press CIRCLE");
     let mut shaders = String::from("not tested: press SQUARE");
     loop {
-        screen::give(|| { if let Ok(p) = &pad { p.read(); } });
+        screen::give(|| pad::store(pad.as_ref().ok().and_then(|p| p.read())));
         let t0 = orbis::now_us();
         // Read the controller as late as possible, right before the frame that uses it.
         let sample = pad.as_ref().ok().and_then(|p| p.read());
@@ -444,7 +450,7 @@ pub extern "C" fn main() -> i32 {
             frames = Frames::default();
             n = 0;
         }
-        if pressed & 0x800 != 0 { if !start::began() { es3() } start::begin(); n = 0 } // R1
+        if pressed & 0x800 != 0 { if !start::began() { es3(); net::try_connection() } start::begin(); n = 0 } // R1
         if pressed & TRIANGLE != 0 {
             log(&format!("TRIANGLE: Android test, {}", frames.report()));
             android = match exec_test(0x4000).map_err(|e| format!("exec memory refused: {e}")).and_then(|_| {

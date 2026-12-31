@@ -90,7 +90,7 @@ bool RsCompileGlsl( bool vertex, const char *source, uint32_t addressHi, RsShade
 	for ( int i = 0; i < prog.getNumUniformBlocks(); i++ )
 	{
 		const auto &b = prog.getUniformBlock( i );
-		if ( b.name == "rs_globals" ) { globals = i; out.cbSize = ( b.size + 15 ) & ~15; continue; }
+		if ( b.name == "rs_globals" ) { globals = i; out.cbBinding = b.getBinding() < 0 ? 0 : b.getBinding(); out.cbSize = ( b.size + 15 ) & ~15; continue; }
 		if ( b.getBinding() < 1 ) return Fail( out, "no binding for the uniform block " + b.name );
 		out.blocks.push_back( { b.name, b.getBinding(), ( b.size + 15 ) & ~15 } );
 	}

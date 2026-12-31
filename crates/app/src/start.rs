@@ -146,9 +146,10 @@ unsafe fn work() -> Result<(), String> {
     if fd >= 0 { sceKernelClose(fd); }
     orbis::remove_file(PROGRESS);
     match r { Ok(s) => end(2, format!("{ran}; {s}")), Err(e) => end(3, format!("{ran}; {e}")) }
+    let mut pad = crate::pad::Pad::new(&lib);
     core::mem::forget(lib);
     // From here on this thread is the main thread of the Android application.
-    if STATE.load(SeqCst) == 2 { loop { client::pump(1000); client::proc_files() } }
+    if STATE.load(SeqCst) == 2 { for n in 0u32.. { client::pump(8); pad.step(); if n % 250 == 0 { client::proc_files() } } }
     Ok(())
 }
 

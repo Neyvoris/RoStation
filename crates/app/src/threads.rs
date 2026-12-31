@@ -177,7 +177,20 @@ unsafe extern "C" fn sem_wait(s: P) -> c_int { posix(code(sceKernelWaitSema(slot
 
 // Threads. The attribute object is 56 bytes on Android; the PS4 keeps a pointer in its first 8.
 // Android threads get 1 MiB of stack unless they ask, PS4 threads much less.
-unsafe extern "C" fn attr_init(a: P) -> c_int { let r = scePthreadAttrInit(a); code(if r < 0 { r } else { scePthreadAttrSetstacksize(a, 1 << 20) }) }
+// They also share a core in turns (3, round robin), as on Linux: by default a PS4 thread keeps its core
+// until it waits, and the client has more busy threads than the console has cores.
+crate::late::late! { Kernel;
+    "scePthreadAttrSetinheritsched" fn attr_inherit(a: P, how: c_int) -> c_int;
+    "scePthreadAttrSetschedpolicy" fn attr_policy(a: P, p: c_int) -> c_int;
+}
+unsafe extern "C" fn attr_init(a: P) -> c_int {
+    let r = scePthreadAttrInit(a);
+    if r < 0 { return code(r) }
+    let e = *__error();
+    if attr_policy(a, 3) >= 0 { attr_inherit(a, 0); }
+    *__error() = e;
+    code(scePthreadAttrSetstacksize(a, 1 << 20))
+}
 unsafe extern "C" fn attr_destroy(a: P) -> c_int { code(scePthreadAttrDestroy(a)) }
 unsafe extern "C" fn attr_getstack(a: P, p: *mut P, n: *mut usize) -> c_int { code(scePthreadAttrGetstack(a, p, n)) }
 unsafe extern "C" fn attr_setstacksize(a: P, n: usize) -> c_int { if n < 0x4000 { EINVAL } else { code(scePthreadAttrSetstacksize(a, (n + 0x3fff) & !0x3fff)) } }

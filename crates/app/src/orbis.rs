@@ -153,8 +153,30 @@ pub fn remove_file(path: &core::ffi::CStr) { unsafe { unlink(path.as_ptr()); } }
 pub fn load_exec(path: &core::ffi::CStr) -> i32 { unsafe { sceSystemServiceLoadExec(path.as_ptr(), ptr::null()) } }
 
 /// The file is closed after every line, so the last line survives a crash.
+/// Lines that wait for the writer below. Before it runs, `log` writes by itself.
+static LINES: crate::net::Locked<String> = crate::net::Locked::new(String::new());
+static WRITER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// A thread writes the log from now on. In 0.11.0 one line held a thread of the client for 2.5 s.
+pub fn log_in_background() {
+    extern "C" fn run(_: *mut u8) -> *mut u8 {
+        let mut slow = 0;
+        loop {
+            sleep_us(10_000);
+            let text = LINES.with(core::mem::take);
+            if text.is_empty() { continue }
+            let t = [now_us(), { unsafe { append(c"a", text.as_bytes()) } now_us() }, { if let Ok(c) = CString::new(text) { unsafe { sceKernelDebugOutText(0, c"%s".as_ptr(), c.as_ptr()); } } now_us() }];
+            if t[2] - t[0] > 200_000 && slow < 20 { slow += 1; log(&format!("log: the file took {} ms, the debug output {} ms", (t[1] - t[0]) / 1000, (t[2] - t[1]) / 1000)) }
+        }
+    }
+    let mut t = 0;
+    if unsafe { crate::pthread_create(&mut t, ptr::null(), run, ptr::null_mut()) } == 0 { WRITER.store(true, core::sync::atomic::Ordering::SeqCst) }
+}
+/// Waits until everything is written, for a moment at most.
+pub fn log_flush() { for _ in 0..100 { if LINES.with(|l| l.is_empty()) { break } sleep_us(10_000) } sleep_us(30_000) }
+
 pub fn log(s: &str) {
     let line = format!("{:>10} ms  {s}\n", now_us() / 1000);
+    if WRITER.load(core::sync::atomic::Ordering::SeqCst) { LINES.with(|l| l.push_str(&line)); return }
     unsafe {
         append(c"a", line.as_bytes());
         if let Ok(c) = CString::new(line) { sceKernelDebugOutText(0, c"%s".as_ptr(), c.as_ptr()); }

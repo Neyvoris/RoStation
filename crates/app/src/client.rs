@@ -191,7 +191,9 @@ pub unsafe fn start(lib: &Library, version: &CStr, surface: bool) -> Result<Stri
 pub fn pump(ms: i32) {
     let Some(p) = android_runtime::resolve("ALooper_pollOnce") else { return };
     let end = orbis::now_us() + ms as u64 * 1000;
-    while orbis::now_us() < end {
-        unsafe { to::<usize, extern "C" fn(c_int, *mut c_int, *mut c_int, *mut usize) -> c_int>(p)(10, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()); }
+    loop {
+        let left = (end.saturating_sub(orbis::now_us()) / 1000).min(10) as c_int;
+        unsafe { to::<usize, extern "C" fn(c_int, *mut c_int, *mut c_int, *mut usize) -> c_int>(p)(left, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()); }
+        if orbis::now_us() >= end { break }
     }
 }

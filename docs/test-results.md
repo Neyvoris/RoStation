@@ -101,3 +101,17 @@
 - Connections and TLS work here with a local test server, so the missing answers in 0.10.0 belong to the console.
 - Missing: sound, controller input for the client, the settings from Roblox's server.
 - Not run on the console yet.
+
+## 0.11.0 on the PS4 Pro, 2026-12-31
+
+- **Roblox draws its own screen on the console**: the logo, the background and a "Connection Error" window with Retry. `Startup` was ready after 33.9 s, `Landing` after 34.0 s; then up to 60 frames per second.
+- The first frame took 28 s: the console compiled about 650 shaders at every start. While that ran, each line of the log held its thread for about 2.5 s; the cause of that part is not known.
+- 3 of the 15 graphics checks passed. Three errors explain the others: ordinary uniforms were put in the wrong place of the resource table, `glReadPixels` ignored `glReadBuffer`, and `gl_InstanceID` was not asked for. The client's shaders use none of the three.
+- Requests to Roblox's servers still get no answer. No connection reached the log.
+
+## 0.11.1 in the emulator, 2026-12-31
+
+- Compiled shaders are kept in `/data/rostation/shaders.bin`. With them the first frame comes 0.7 s after the start of the Java side, instead of 6 s.
+- DualShock 4: the client accepts the controller, its buttons and sticks. Whether its menu reacts was not seen.
+- Threads of the client share the cores in turns, the log is written by a thread of its own, and R1 also makes one connection step by step for the log.
+- Not run on the console yet.

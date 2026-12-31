@@ -11,6 +11,7 @@ gl! {
     fn ps4glSwapBuffers();
     fn ps4glResetState();
     fn ps4glWithoutGpu();
+    fn ps4glReport(out: *mut c_char, cap: i32);
     fn ps4glGrab(bgr: *mut u8);
     fn ps4glSetLogCallback(f: extern "C" fn(*const c_char));
     fn ps4glGetProcAddress(n: *const c_char) -> *mut c_void;

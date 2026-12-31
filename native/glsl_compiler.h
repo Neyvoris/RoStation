@@ -15,7 +15,7 @@ struct RsShader
 	std::vector<uint8_t> code;			// GCN machine code
 	std::vector<uint32_t> regs;			// GnmVsShader/GnmPsShader dwords, like PS4GL's Shader::hdr
 	int tableReg = -1;					// user SGPR with the low half of the descriptor table address
-	int cbSize = 0;						// bytes of ordinary uniforms, binding 0 of the table
+	int cbSize = 0, cbBinding = 0;		// ordinary uniforms: bytes and place in the table
 	std::vector<RsUniform> uniforms;
 	std::vector<RsBlock> blocks;
 	std::vector<RsSampler> samplers;	// binding N is at N * RS_BINDING_STRIDE: T# at +0, S# at +32
@@ -24,6 +24,8 @@ struct RsShader
 	std::string log;
 };
 enum { RS_BINDING_STRIDE = 64 };
+// Part of the key of compiled shaders kept on disk: change it whenever the compiler's output changes.
+#define RS_COMPILER_VERSION "3"
 
 // addressHi: the high 32 bits shared by every descriptor table.
 bool RsCompileGlsl( bool vertex, const char *source, uint32_t addressHi, RsShader &out );

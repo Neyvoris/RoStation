@@ -51,6 +51,7 @@ fn picture(n: u32) {
 pub fn give(mut input: impl FnMut()) {
     if OWNER.load(SeqCst) != ASKED { return }
     log("screen: the scene stops");
+    orbis::log_in_background();
     OWNER.store(CLIENT, SeqCst);
     let (t0, mut last, mut seen, mut pictures) = (orbis::now_us(), orbis::now_us(), 0, 0);
     while !start::broken() {
@@ -61,6 +62,10 @@ pub fn give(mut input: impl FnMut()) {
         if now - last < 5_000_000 { continue }
         let n = FRAMES.load(SeqCst);
         if now - t0 < 130_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }
+        let mut r = [0 as core::ffi::c_char; 200];
+        unsafe { gl::ps4glReport(r.as_mut_ptr(), 200) }
+        let r = unsafe { core::ffi::CStr::from_ptr(r.as_ptr()) }.to_string_lossy();
+        if now - t0 < 130_000_000 { log(&format!("screen: {r}")) }
         (last, seen) = (now, n);
     }
     log("screen: Roblox stopped, the scene is back");

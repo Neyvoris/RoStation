@@ -134,10 +134,12 @@ unsafe extern "C" fn socketpair(d: c_int, kind: c_int, p: c_int, o: *mut c_int) 
 unsafe extern "C" fn bind(s: c_int, a: *const u8, n: u32) -> c_int { match to_ps4(a, n) { Ok((a, n)) => done(k_bind(s, &a, n)), Err(e) => fail(e) } }
 unsafe extern "C" fn connect(s: c_int, a: *const u8, n: u32) -> c_int {
     touched(s, true);
-    let (a, n) = match to_ps4(a, n) { Ok(a) => a, Err(e) => return fail(e) };
+    let (a, n) = match to_ps4(a, n) { Ok(a) => a, Err(e) => { orbis::log(&format!("net {s}: connect refused here, error {e}")); return fail(e) } };
     let start = orbis::now_us();
+    static BEGUN: AtomicI32 = AtomicI32::new(0);
+    if BEGUN.fetch_add(1, Relaxed) < 12 { orbis::log(&format!("net {s}: connecting, family {}", a.0[1])) }
     let r = done(k_connect(s, &a, n));
-    if a.0[1] == 2 && (a.0[4] != 127 || cfg!(feature = "no-gpu-selftest")) && (0..256).contains(&s) { TRACES.with(|t| t[s as usize] = Trace { on: true, start, out: 0, got: 0, polls: 0 }) }
+    if a.0[1] == 2 && (0..256).contains(&s) { TRACES.with(|t| t[s as usize] = Trace { on: true, start, out: 0, got: 0, polls: 0 }) }
     let e = *__error();
     trace(s, |_| Some(format!("connect to {}.{}.{}.{} port {} gave {r}, error {}", a.0[4], a.0[5], a.0[6], a.0[7], u16::from_be_bytes([a.0[2], a.0[3]]), if r < 0 { e } else { 0 })));
     r
@@ -165,7 +167,7 @@ fn option(level: c_int, o: c_int) -> Option<(c_int, c_int)> {
     Some((if level == 1 { 0xffff } else { level }, to))
 }
 unsafe extern "C" fn setsockopt(s: c_int, level: c_int, o: c_int, v: *const c_void, n: u32) -> c_int {
-    let Some((l, k)) = option(level, o) else { orbis::log(&format!("Android code: socket option {level}/{o} is not known here")); return fail(92) };
+    let Some((l, k)) = option(level, o) else { static SAID: AtomicI32 = AtomicI32::new(0); if SAID.fetch_add(1, Relaxed) < 6 { orbis::log(&format!("Android code: socket option {level}/{o} is not known here")) } return fail(92) };
     done(k_setsockopt(s, l, k, v, n))
 }
 unsafe extern "C" fn getsockopt(s: c_int, level: c_int, o: c_int, v: P, n: *mut u32) -> c_int {
@@ -509,7 +511,7 @@ unsafe extern "C" fn getaddrinfo(host: S, service: S, h: *const Info, out: *mut 
         match host.to_str().ok().and_then(|s| if s == "localhost" { Some(Ipv4Addr::LOCALHOST) } else { s.parse::<Ipv4Addr>().ok() }) {
             Some(a) => a.octets(),
             None if f & 4 != 0 => return 8,
-            None => match lookup(host) { Ok(a) => a, Err(e) => { orbis::log(&format!("Android code: no address for {}, {e:#x}", host.to_string_lossy())); return if e as u32 & 0xff == 0xe4 || e as u32 & 0xff == 0xe2 { 2 } else { 8 } } },
+            None => match lookup(host) { Ok(a) => { static SAID: AtomicI32 = AtomicI32::new(0); if SAID.fetch_add(1, Relaxed) < 40 { orbis::log(&format!("net: {} is {}", host.to_string_lossy(), Ipv4Addr::from(a))) } a } Err(e) => { orbis::log(&format!("Android code: no address for {}, {e:#x}", host.to_string_lossy())); return if e as u32 & 0xff == 0xe4 || e as u32 & 0xff == 0xe2 { 2 } else { 8 } } },
         }
     };
     for (k, p) in [(2, 17), (1, 6)] { // the first of the finished list is the stream
@@ -646,4 +648,36 @@ pub fn selftest() -> Result<usize, String> {
 pub fn dns_test() -> String {
     let t = orbis::now_us();
     match unsafe { lookup(c"www.roblox.com") } { Ok(a) => format!("www.roblox.com is {} ({} ms)", Ipv4Addr::from(a), (orbis::now_us() - t) / 1000), Err(e) => format!("www.roblox.com not found, {e:#x}") }
+}
+
+/// One connection to Roblox's web server made step by step, on a thread of its own, for the log.
+/// Nothing is sent. It tells what the console answers when the client's requests stay without one.
+pub fn try_connection() {
+    extern "C" fn run(_: *mut u8) -> *mut u8 {
+        unsafe {
+            let a = match lookup(c"www.roblox.com") { Ok(a) => a, Err(e) => { orbis::log(&format!("network step: no address, {e:#x}")); return ptr::null_mut() } };
+            for wait in [false, true] {
+                let kind = if wait { "waiting" } else { "not waiting" };
+                orbis::log(&format!("network step: {kind} connection to {}", Ipv4Addr::from(a)));
+                let s = socket(2, 1 | if wait { 0 } else { 0x800 }, 6);
+                if s < 0 { orbis::log(&format!("network step: no socket, error {}", *__error())); break }
+                let mut to = [0u8; 16];
+                to[0] = 2; to[2] = 1; to[3] = 187; to[4..8].copy_from_slice(&a);
+                let t = orbis::now_us();
+                let r = connect(s, to.as_ptr(), 16);
+                let e = *__error();
+                orbis::log(&format!("network step: connect gave {r}, error {}, {} ms", if r < 0 { e } else { 0 }, (orbis::now_us() - t) / 1000));
+                let mut p = PollFd { fd: s, events: 4, revents: 0 };
+                let r = poll(&mut p, 1, 5000);
+                let (mut e, mut n) = (-1, 4);
+                getsockopt(s, 1, 4, (&raw mut e).cast(), &mut n);
+                orbis::log(&format!("network step: poll gave {r}, events {:#x}, state {e}, {} ms", p.revents, (orbis::now_us() - t) / 1000));
+                closed(s);
+                sceKernelClose(s);
+            }
+        }
+        ptr::null_mut()
+    }
+    let mut t = 0;
+    unsafe { crate::pthread_create(&mut t, ptr::null(), run, ptr::null_mut()); }
 }

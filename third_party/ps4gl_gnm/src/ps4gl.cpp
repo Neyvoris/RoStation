@@ -424,7 +424,7 @@ struct Shader
 	uint32_t hdr[64] = {};		// заголовок Shdr: [4] RSRC1, [5] RSRC2, VS [6] VS_OUT_CONFIG, PS [7] COL_FORMAT…
 	int hdrDw = 0;
 	std::vector<uint32_t> slots;	// {тип, номер в API, регистр (>=16 — расширенная таблица), доп.}
-	int cbSize = 0;
+	int cbSize = 0, cbBinding = 0;
 	std::vector<UniformElem> elems;
 	std::vector<SamplerDecl> samplers;
 	std::vector<RsBlock> blocks;	// блоки констант (glBindBufferRange)
@@ -1525,7 +1525,7 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 static void FillTable( const Shader *sh, uint32_t *ud, void *cbMem, int cbSize, const Program *p, const int *units )
 {
 	if ( sh->tableReg < 0 ) return;
-	int top = 0;
+	int top = sh->cbBinding;
 	for ( auto &sd : sh->samplers ) if ( sd.binding > top ) top = sd.binding;
 	for ( auto &b : sh->blocks ) if ( b.binding > top ) top = b.binding;
 	const size_t bytes = (size_t)( top + 1 ) * RS_BINDING_STRIDE;
@@ -1534,7 +1534,7 @@ static void FillTable( const Shader *sh, uint32_t *ud, void *cbMem, int cbSize, 
 	memset( tab, 0, bytes );
 	uint64_t a = (uint64_t)(uintptr_t)cbMem;
 	const uint32_t cb[4] = { (uint32_t)a, (uint32_t)( a >> 32 & 0xFFFF ), (uint32_t)cbSize, SEL_RGBA | ( 7u << 12 ) | ( 14u << 15 ) };
-	memcpy( tab, cb, 16 );
+	if ( cbMem ) memcpy( tab + sh->cbBinding * RS_BINDING_STRIDE, cb, 16 );
 	Shader one;
 	for ( auto &sd : sh->samplers )
 	{
@@ -1904,6 +1904,88 @@ static bool CapOk( GLenum cap )
 // =====================================================================
 // Функции GL
 // =====================================================================
+// Собранные шейдеры лежат на диске: собрать один — десятки миллисекунд на процессоре консоли,
+// а у большой программы их сотни. Ключ — отпечаток текста, вида, старшей половины адреса и версии сборки.
+// Запись: "RSS1", ключ (16 байт), длина, данные. Оборванный хвост файла просто не читается.
+static std::map<std::pair<uint64_t, uint64_t>, std::string> s_shaderCache;
+static FILE *s_cacheFile;
+static bool s_cacheRead;
+static struct { int built, cached; uint64_t us; } s_shaderStat;
+template<class T> static void Put( std::string &o, const T &v ) { o.append( (const char *)&v, sizeof( T ) ); }
+static void Put( std::string &o, const std::string &v ) { Put( o, (uint32_t)v.size() ); o += v; }
+struct Reader
+{
+	const char *p, *e; bool ok = true;
+	template<class T> void get( T &v ) { if ( (size_t)( e - p ) < sizeof( T ) ) { ok = false; memset( &v, 0, sizeof( T ) ); return; } memcpy( &v, p, sizeof( T ) ); p += sizeof( T ); }
+	uint32_t n() { uint32_t v; get( v ); if ( v > (size_t)( e - p ) ) { ok = false; v = 0; } return v; }
+	void get( std::string &v ) { const uint32_t k = n(); v.assign( p, k ); p += k; }
+};
+static std::string Pack( const RsShader &r )
+{
+	std::string o;
+	Put( o, std::string( (const char *)r.code.data(), r.code.size() ) );
+	Put( o, std::string( (const char *)r.regs.data(), r.regs.size() * 4 ) );
+	Put( o, r.tableReg ); Put( o, r.cbSize ); Put( o, r.cbBinding );
+	Put( o, (uint32_t)r.uniforms.size() ); for ( auto &u : r.uniforms ) { Put( o, u.name ); Put( o, u.offset ); Put( o, u.size ); Put( o, u.count ); Put( o, u.glType ); }
+	Put( o, (uint32_t)r.blocks.size() ); for ( auto &b : r.blocks ) { Put( o, b.name ); Put( o, b.binding ); Put( o, b.size ); }
+	Put( o, (uint32_t)r.samplers.size() ); for ( auto &t : r.samplers ) { Put( o, t.name ); Put( o, t.binding ); Put( o, t.glType ); }
+	for ( auto *l : { &r.ins, &r.outs } ) { Put( o, (uint32_t)l->size() ); for ( auto &x : *l ) Put( o, x ); }
+	Put( o, (uint32_t)r.inLocs.size() ); for ( int x : r.inLocs ) Put( o, x );
+	return o;
+}
+static bool Unpack( const std::string &in, RsShader &r )
+{
+	Reader d = { in.data(), in.data() + in.size() };
+	std::string s;
+	d.get( s ); r.code.assign( s.begin(), s.end() );
+	d.get( s ); r.regs.resize( s.size() / 4 ); memcpy( r.regs.data(), s.data(), r.regs.size() * 4 );
+	d.get( r.tableReg ); d.get( r.cbSize ); d.get( r.cbBinding );
+	for ( uint32_t k = d.n(); d.ok && k; k-- ) { RsUniform u; d.get( u.name ); d.get( u.offset ); d.get( u.size ); d.get( u.count ); d.get( u.glType ); r.uniforms.push_back( u ); }
+	for ( uint32_t k = d.n(); d.ok && k; k-- ) { RsBlock b; d.get( b.name ); d.get( b.binding ); d.get( b.size ); r.blocks.push_back( b ); }
+	for ( uint32_t k = d.n(); d.ok && k; k-- ) { RsSampler t; d.get( t.name ); d.get( t.binding ); d.get( t.glType ); r.samplers.push_back( t ); }
+	for ( auto *l : { &r.ins, &r.outs } ) for ( uint32_t k = d.n(); d.ok && k; k-- ) { std::string x; d.get( x ); l->push_back( x ); }
+	for ( uint32_t k = d.n(); d.ok && k; k-- ) { int x; d.get( x ); r.inLocs.push_back( x ); }
+	return d.ok && d.p == d.e && !r.code.empty();
+}
+static std::pair<uint64_t, uint64_t> ShaderKey( const std::string &src, bool vertex, uint32_t hi )
+{
+	uint64_t a = 14695981039346656037ull, b = 0x9E3779B97F4A7C15ull;
+	auto add = [&]( const char *p, size_t n ) { for ( size_t i = 0; i < n; i++ ) { a = ( a ^ (uint8_t)p[i] ) * 1099511628211ull; b = ( b ^ (uint8_t)p[i] ) * 0xD6E8FEB86659FD93ull; b ^= b >> 29; } };
+	const uint32_t head[2] = { vertex ? 1u : 0u, hi };
+	add( (const char *)head, 8 ); add( RS_COMPILER_VERSION, strlen( RS_COMPILER_VERSION ) ); add( src.data(), src.size() );
+	return { a, b };
+}
+static void CacheRead()
+{
+	s_cacheRead = true;
+	static const char path[] = "/data/rostation/shaders.bin";
+	std::string all;
+	if ( FILE *f = fopen( path, "rb" ) )
+	{
+		static char part[65536];
+		for ( size_t n; all.size() < ( 64u << 20 ) && ( n = fread( part, 1, sizeof( part ), f ) ) > 0; ) all.append( part, n );
+		fclose( f );
+	}
+	size_t at = 0;
+	while ( at + 24 <= all.size() && !memcmp( &all[at], "RSS1", 4 ) )
+	{
+		uint64_t k[2]; uint32_t n;
+		memcpy( k, &all[at + 4], 16 ); memcpy( &n, &all[at + 20], 4 );
+		if ( n > all.size() - at - 24 ) break;
+		s_shaderCache[{ k[0], k[1] }] = all.substr( at + 24, n );
+		at += 24 + n;
+	}
+	// после повреждённого места ничего не дописать так, чтобы оно читалось: начинаем файл заново
+	s_cacheFile = fopen( path, at == all.size() && all.size() < ( 48u << 20 ) ? "ab" : "wb" );
+	ps4glLog( "ps4gl: %zu compiled shaders on disk", s_shaderCache.size() );
+}
+// Строка для журнала о работе драйвера с прошлого вызова.
+extern "C" void ps4glReport( char *out, int cap )
+{
+	snprintf( out, cap, "%d shaders compiled in %llu ms, %d from disk", s_shaderStat.built, (unsigned long long)s_shaderStat.us / 1000, s_shaderStat.cached );
+	s_shaderStat = {};
+}
+
 extern "C" {
 
 void glActiveTexture( GLenum u )
@@ -2065,15 +2147,35 @@ void glCompileShader( GLuint id )
 	}
 	RsShader rs;
 	const bool vertex = sh->type == GL_VERTEX_SHADER;
-	struct Job { bool vertex, ok; const char *src; uint32_t hi; RsShader *rs; } job = { vertex, false, sh->source.c_str(), hi, &rs };
-	// компилятору нужен большой стек, а вызвать нас могут из любого потока
-	pthread_attr_t at; pthread_t th;
-	pthread_attr_init( &at ); pthread_attr_setstacksize( &at, 8 << 20 );
-	const int e = pthread_create( &th, &at, []( void *p ) -> void * { Job *j = (Job *)p; j->ok = RsCompileGlsl( j->vertex, j->src, j->hi, *j->rs ); return NULL; }, &job );
-	pthread_attr_destroy( &at );
-	if ( e ) { sh->log = "no thread for the shader compiler"; return; }
-	pthread_join( th, NULL );
-	bool ok = job.ok;
+	if ( !s_cacheRead ) CacheRead();
+	const auto key = ShaderKey( sh->source, vertex, hi );
+	auto known = s_shaderCache.find( key );
+	bool ok = known != s_shaderCache.end() && Unpack( known->second, rs );
+	if ( ok ) s_shaderStat.cached++;
+	else
+	{
+		rs = RsShader();
+		const uint64_t t0 = sceKernelGetProcessTime();
+		struct Job { bool vertex, ok; const char *src; uint32_t hi; RsShader *rs; } job = { vertex, false, sh->source.c_str(), hi, &rs };
+		// компилятору нужен большой стек, а вызвать нас могут из любого потока
+		pthread_attr_t at; pthread_t th;
+		pthread_attr_init( &at ); pthread_attr_setstacksize( &at, 8 << 20 );
+		const int e = pthread_create( &th, &at, []( void *p ) -> void * { Job *j = (Job *)p; j->ok = RsCompileGlsl( j->vertex, j->src, j->hi, *j->rs ); return NULL; }, &job );
+		pthread_attr_destroy( &at );
+		if ( e ) { sh->log = "no thread for the shader compiler"; return; }
+		pthread_join( th, NULL );
+		ok = job.ok;
+		s_shaderStat.built++; s_shaderStat.us += sceKernelGetProcessTime() - t0;
+		if ( ok && s_cacheFile )
+		{
+			const std::string data = Pack( rs );
+			const uint32_t n = (uint32_t)data.size();
+			fwrite( "RSS1", 1, 4, s_cacheFile ); fwrite( &key.first, 1, 8, s_cacheFile ); fwrite( &key.second, 1, 8, s_cacheFile );
+			fwrite( &n, 1, 4, s_cacheFile ); fwrite( data.data(), 1, n, s_cacheFile );
+			fflush( s_cacheFile );
+			s_shaderCache[key] = data;
+		}
+	}
 	if ( ok && rs.samplers.size() > 16 ) { ok = false; rs.log += "more than 16 textures"; }
 	if ( ok && rs.regs.size() > 64 ) { ok = false; rs.log += "shader header is too long"; }
 	sh->log = rs.log;
@@ -2090,12 +2192,14 @@ void glCompileShader( GLuint id )
 	memcpy( sh->code, rs.code.data(), sh->codeBytes );
 	sh->hdrDw = (int)rs.regs.size();
 	memcpy( sh->hdr, rs.regs.data(), rs.regs.size() * 4 );
+	// номер копии (gl_InstanceID) видеокарта кладёт в v3, только если просить все четыре регистра
+	if ( vertex ) sh->hdr[4] |= 3u << 24;
 	// загрузчик вершин пишет в s[12:15]: шейдеру нужно не меньше 24 SGPR (поле SGPRS, шаг 8)
 	if ( vertex && ( sh->hdr[4] >> 6 & 15 ) < 2 ) sh->hdr[4] = ( sh->hdr[4] & ~( 15u << 6 ) ) | 2u << 6;
 	sh->slots.clear();
 	if ( vertex ) sh->slots = { 0x12u, 0x17u | 2u << 16 };		// загрузчик в s[0:1], таблица вершин в s[2:3]
 	sh->tableReg = rs.tableReg;
-	sh->cbSize = rs.cbSize;
+	sh->cbSize = rs.cbSize; sh->cbBinding = rs.cbBinding;
 	sh->elems.clear(); sh->samplers.clear();
 	for ( auto &u : rs.uniforms ) sh->elems.push_back( { u.name, u.offset, u.size, u.count, u.glType } );
 	for ( auto &t : rs.samplers ) sh->samplers.push_back( { t.name, (int)sh->samplers.size(), t.glType, t.binding } );
@@ -2718,6 +2822,13 @@ void glReadPixels( GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum ty
 	if ( ( fmt != GL_RGBA && fmt != GL_RGB && fmt != 0x80E1 ) || type != GL_UNSIGNED_BYTE ) { GlError( GL_INVALID_ENUM ); return; }
 	Target t;
 	if ( !GetTarget( s_readFbo, t ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
+	if ( s_readFbo )											// glReadBuffer выбирает один из цветов
+	{
+		const int r = s_fbos[s_readFbo].read;
+		if ( r < 0 ) { GlError( GL_INVALID_OPERATION ); return; }
+		if ( r > 0 ) { const Target::Extra &e = t.more[r - 1]; t.color = e.mem; t.pitch = e.pitch; t.rows = e.rows; t.cbFormat = e.cbFormat; t.cbNumber = e.cbNumber; t.swap = e.swap; }
+		if ( !t.color ) { GlError( GL_INVALID_OPERATION ); return; }
+	}
 	if ( t.cbFormat != 0xA || t.cbNumber != 0 ) { GlError( GL_INVALID_OPERATION ); return; }	// только 8 бит на канал
 	const int comps = fmt == GL_RGB ? 3 : 4;
 	const size_t row = ( (size_t)w * comps + s_packAlign - 1 ) / s_packAlign * s_packAlign;

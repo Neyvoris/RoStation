@@ -27,8 +27,8 @@ crate::late::late! { Kernel;
 unsafe fn text(s: S) -> String { if s.is_null() { "(null)".into() } else { CStr::from_ptr(s).to_string_lossy().into_owned() } }
 
 // Ending.
-unsafe extern "C" fn abort() -> ! { orbis::log("Android code called abort"); c_abort() }
-unsafe extern "C" fn exit(c: c_int) -> ! { orbis::log(&format!("Android code called exit({c})")); c_exit(c) }
+unsafe extern "C" fn abort() -> ! { orbis::log("Android code called abort"); orbis::log_flush(); c_abort() }
+unsafe extern "C" fn exit(c: c_int) -> ! { orbis::log(&format!("Android code called exit({c})")); orbis::log_flush(); c_exit(c) }
 #[no_mangle] unsafe extern "C" fn rs_abort_message(_s: S) -> ! { abort() }
 unsafe extern "C" fn assert(file: S, line: c_int, what: S) -> ! { orbis::log(&format!("Android code: {}:{line}: assertion failed: {}", text(file), text(what))); abort() }
 unsafe extern "C" fn set_abort_message(s: S) { orbis::log(&format!("Android code: abort message: {}", text(s))) }
