@@ -7,7 +7,8 @@ official Android client of Roblox on the console itself: no PC, no streaming, no
 
 **Status (0.11.5, 2026-12-31).** On a PS4 Pro the client starts, signs in with a code from a phone, and shows its menu
 and game pages at up to 60 frames a second. The controller works. In 0.11.4 one game opened,
-with wrong textures, and another hung for lack of memory. 0.11.5 has fixes for both, not yet tried on the console. There is no sound, and the sign-in is not kept between starts.
+with wrong textures, and another hung for lack of memory. 0.11.5 has fixes for both, not yet tried on the console.
+Roblox closes the connection to a game after about a minute; see [the limit](docs/test-results.md#the-limit-roblox-ends-the-session). There is no sound, and the sign-in is not kept between starts.
 
 This is not a product of Roblox or Sony. The client's protection and integrity checks are not bypassed.
 

@@ -162,3 +162,12 @@
 - Changing a texture that queued draws still read goes through the GPU, in order. Before, the change also reached what was drawn earlier.
 - `glCopyTexSubImage2D` accepts every colour format; before it failed with error 502 in each frame.
 - Constant and code caches are cleared with the others. OpenGL errors are logged with the place, large writes with their first bytes, and pictures are saved inside a game.
+
+## The limit: Roblox ends the session
+
+Seen with 0.11.4 on 31.12.2026, twice in the same place: the client joins, plays, and is disconnected about 61 s after joining, with
+"Roblox has detected missing or corrupted files. Please uninstall and reinstall Roblox from an official app store."
+
+- The files are complete. All 607 assets of the official `base.apk` are on the console with the right sizes; 23 of them and `libroblox.so` were compared by SHA-256 and are equal. The client is not modified.
+- The log does not name the check. The likely reason is that the client does not run on a device and in an install that Roblox accepts. The Cordial project describes the same message after about a minute and also found no file missing.
+- RoStation does not work around this: no invented device, no changes to the client, nothing hidden from it. Until Roblox accepts such a client, online games end after about a minute, and an account used this way may be restricted.
