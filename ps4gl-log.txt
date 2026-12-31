@@ -1,0 +1,2 @@
+ps4gl: started, video pool 512 MiB, display buffers registered: 0
+ps4gl: PS4 Pro mode: on
