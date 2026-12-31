@@ -2,7 +2,7 @@
 //!
 //! The sender puts `eboot.bin` into /data/rostation/update and only then `version.txt`, so a
 //! half-copied file is never started. The installed program compares the versions at start and
-//! jumps into the newer one. A version that did not live long enough to draw 120 frames leaves
+//! jumps into the newer one. A version that did not live long enough to draw 30 frames leaves
 //! its number in `trying.txt` and is not started again.
 use crate::orbis::{self, log};
 use alloc::{format, string::String};

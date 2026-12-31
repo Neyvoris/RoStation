@@ -376,7 +376,7 @@ pub extern "C" fn main() -> i32 {
             unsafe { scene.set_text(&px) }
         }
         unsafe { scene.draw(live.as_ref().filter(|_| live_on).map(|l| (l, orbis::now_us() as f32 / 1e6)), yaw, pitch, dist) }
-        if drawn == 120 { update::confirm(); log("running well") }
+        if drawn == 30 { update::confirm(); log("running well") }
         drawn = drawn.saturating_add(1);
         let cpu = orbis::now_us() - t0;
         unsafe { gl::ps4glSwapBuffers() }
