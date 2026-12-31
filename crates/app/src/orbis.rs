@@ -29,6 +29,9 @@ extern "C" {
     fn scePadInit() -> i32;
     fn scePadOpen(user: i32, ty: i32, index: i32, p: *const c_void) -> i32;
     fn scePadReadState(h: i32, d: *mut PadData) -> i32;
+    fn sceSystemServiceLoadExec(path: *const c_char, argv: *const *const c_char) -> i32;
+    fn fread(p: *mut u8, s: usize, n: usize, f: *mut c_void) -> usize;
+    fn unlink(p: *const c_char) -> c_int;
     fn mkdir(p: *const c_char, mode: u32) -> c_int;
     fn fopen(p: *const c_char, m: *const c_char) -> *mut c_void;
     fn fwrite(p: *const u8, s: usize, n: usize, f: *mut c_void) -> usize;
@@ -50,12 +53,36 @@ unsafe impl core::alloc::GlobalAlloc for Alloc {
 
 const LOG: &core::ffi::CStr = c"/data/rostation/log.txt";
 
-pub fn log_start() { unsafe { mkdir(c"/data/rostation".as_ptr(), 0o777); append(c"w", b""); } }
+pub fn log_start() { unsafe { mkdir(c"/data/rostation".as_ptr(), 0o777); mkdir(c"/data/rostation/update".as_ptr(), 0o777);
+    if read_file::<0x10000>(LOG).is_some_and(|b| b.len() == 0x10000) { append(c"w", b"") }
+    append(c"a", b"\n"); } }
 
 unsafe fn append(mode: &core::ffi::CStr, b: &[u8]) {
     let f = fopen(LOG.as_ptr(), mode.as_ptr());
     if !f.is_null() { fwrite(b.as_ptr(), 1, b.len(), f); fclose(f); }
 }
+
+/// A whole small file, at most `N` bytes of it.
+pub fn read_file<const N: usize>(path: &core::ffi::CStr) -> Option<alloc::vec::Vec<u8>> {
+    let mut b = alloc::vec![0; N];
+    unsafe {
+        let f = fopen(path.as_ptr(), c"r".as_ptr());
+        if f.is_null() { return None }
+        let n = fread(b.as_mut_ptr(), 1, N, f);
+        b.truncate(n);
+        fclose(f);
+    }
+    Some(b)
+}
+pub fn write_file(path: &core::ffi::CStr, b: &[u8]) -> bool {
+    unsafe {
+        let f = fopen(path.as_ptr(), c"w".as_ptr());
+        !f.is_null() && { let n = fwrite(b.as_ptr(), 1, b.len(), f); fclose(f) == 0 && n == b.len() }
+    }
+}
+pub fn remove_file(path: &core::ffi::CStr) { unsafe { unlink(path.as_ptr()); } }
+/// Replaces this process with another executable. Returns only when the system refuses.
+pub fn load_exec(path: &core::ffi::CStr) -> i32 { unsafe { sceSystemServiceLoadExec(path.as_ptr(), ptr::null()) } }
 
 /// The file is closed after every line, so the last line survives a crash.
 pub fn log(s: &str) {

@@ -52,20 +52,26 @@ fn pkg(d: &Dirs, selftest: bool) -> R {
     run(Command::new("cargo").current_dir(&d.root).args(["build", "--release", "-p", "rostation-app", "--target", "x86_64-unknown-freebsd"]).args(features)
         .env("ROSTATION_GEN", &d.gen).env("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-cpu=btver2\x1f-Crelocation-model=pic"))?;
 
+    // The shader compiler libraries take a minute to build, so tools/build-shaderc.sh does it once.
+    let sc = d.build.join("shaderc");
+    if !sc.join("libglslang.a").exists() { return Err("run tools/build-shaderc.sh first, see README.md".into()) }
+    let native = d.root.join("native");
     let mut objs = vec![];
-    for (src, cxx) in [("ps4gl.cpp", true), ("ps4gl_heap.c", false)] {
+    for (dir, src, cxx) in [(gl.join("src"), "ps4gl.cpp", true), (gl.join("src"), "ps4gl_heap.c", false),
+        (native.clone(), "glsl_compiler.cpp", true), (native.clone(), "mesa_stubs.c", false)] {
         let o = d.build.join(format!("{src}.o"));
         let mut c = Command::new(llvm(if cxx { "clang++" } else { "clang" }));
         c.args(["--target=x86_64-pc-freebsd12-elf", "-march=btver2", "-fPIC", "-funwind-tables", "-O2", "-w", "-D_GNU_SOURCE", "-isysroot"]).arg(&tc);
         if cxx { c.arg("-std=c++17").arg("-isystem").arg(tc.join("include/c++/v1")); }
-        c.arg("-isystem").arg(tc.join("include")).arg("-I").arg(gl.join("include")).arg("-I").arg(gl.join("src"));
-        run(c.arg("-c").arg(gl.join("src").join(src)).arg("-o").arg(&o))?;
+        c.arg("-isystem").arg(tc.join("include")).arg("-I").arg(gl.join("include")).arg("-I").arg(gl.join("src")).arg("-I").arg(&native).arg("-I").arg(sc.join("include"));
+        run(c.arg("-c").arg(dir.join(src)).arg("-o").arg(&o))?;
         objs.push(o);
     }
     let elf = d.build.join(if selftest { "selftest.elf" } else { "rostation.elf" });
     run(Command::new(llvm("ld.lld")).args(["-m", "elf_x86_64", "-pie", "--gc-sections", "--eh-frame-hdr", "--script"]).arg(tc.join("link.x"))
         .arg("-o").arg(&elf).arg(format!("-L{}", tc.join("lib").display())).args(&objs)
         .arg(d.root.join("target/x86_64-unknown-freebsd/release/librostation_app.a"))
+        .arg(sc.join("libglslang.a")).arg(sc.join("libpsbc.a"))
         .args(["-lc", "-lkernel", "-lc++", "-lSceVideoOut", "-lSceGnmDriver", "-lSceSystemService", "-lSceUserService", "-lScePad"])
         .arg(tc.join("lib/crt1.o")))?;
     if selftest {
@@ -74,7 +80,7 @@ fn pkg(d: &Dirs, selftest: bool) -> R {
         return run(Command::new(fself).arg(format!("-in={}", elf.display())).arg(format!("-out={}", out.join("app.oelf").display()))
             .arg(format!("-eboot={}", out.join("eboot.bin").display())).args(["--paid", "0x3800000000000011"]));
     }
-    run(Command::new(python()).arg(gl.join("tools/mkpkg.py")).arg(&elf).args(["--title", "RoStation Probe", "--title-id", "RSTN00001", "--label", "ROSTATIONPROBE00", "--version", "01.01"])
+    run(Command::new(python()).arg(gl.join("tools/mkpkg.py")).arg(&elf).args(["--title", "RoStation Probe", "--title-id", "RSTN00001", "--label", "ROSTATIONPROBE00", "--version", "01.02"])
         .arg("-o").arg(d.build.join("pkg")).env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1"))
 }
 

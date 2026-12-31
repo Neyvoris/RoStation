@@ -21,6 +21,8 @@
 #include <map>
 #include <vector>
 #include <string>
+#include "glsl_compiler.h"
+#include <pthread.h>
 #include "ps4gl.h"
 #include "gen/ps4gl_fetch.h"
 #include "gen/ps4gl_builtin_shaders.h"
@@ -398,6 +400,10 @@ struct Shader
 	std::vector<UniformElem> elems;
 	std::vector<SamplerDecl> samplers;
 	std::vector<std::string> ins, outs;	// у VS outs — без gl_Position
+	// RoStation: шейдер собран из текста прямо на консоли (glCompileShader)
+	std::string source, log;
+	std::vector<int> inLocs;		// номер массива вершин для входа k
+	int tableReg = -1;				// SGPR с младшей половиной адреса таблицы ресурсов
 };
 static std::map<GLuint, Shader *> s_shaders;
 
@@ -517,7 +523,7 @@ static bool LinkProgram( GLuint id, Program *p )
 	for ( int k = 0; k < p->nAttribs; k++ )
 	{
 		auto it = p->attribLoc.find( vs->ins[k] );
-		p->vsAttribLoc[k] = it != p->attribLoc.end() ? (int)it->second : k;
+		p->vsAttribLoc[k] = it != p->attribLoc.end() ? (int)it->second : k < (int)vs->inLocs.size() ? vs->inLocs[k] : k;
 	}
 	// входы PS -> параметры VS по именам
 	p->nPsInputs = (int)ps->ins.size();
@@ -1242,6 +1248,31 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 	}
 }
 
+// RoStation: таблица ресурсов шейдера, собранного на консоли: привязка N лежит со смещением
+// N * RS_BINDING_STRIDE; 0 — константы (V#), дальше текстуры (T#, через 32 байта S#)
+static void FillTable( const Shader *sh, uint32_t *ud, void *cbMem, int cbSize, const Program *p )
+{
+	if ( sh->tableReg < 0 || !cbMem ) return;
+	int top = 0;
+	for ( auto &sd : sh->samplers ) if ( sd.index + 1 > top ) top = sd.index + 1;
+	const size_t bytes = (size_t)( top + 1 ) * RS_BINDING_STRIDE;
+	uint8_t *tab = (uint8_t *)Upload( NULL, bytes );
+	if ( !tab ) return;
+	memset( tab, 0, bytes );
+	uint64_t a = (uint64_t)(uintptr_t)cbMem;
+	const uint32_t cb[4] = { (uint32_t)a, (uint32_t)( a >> 32 & 0xFFFF ), (uint32_t)cbSize, SEL_RGBA | ( 7u << 12 ) | ( 14u << 15 ) };
+	memcpy( tab, cb, 16 );
+	Shader one;
+	for ( auto &sd : sh->samplers )
+	{
+		uint32_t d[16] = {};
+		one.slots = { (uint32_t)sd.index << 8, 0x01u | (uint32_t)sd.index << 8 | 8u << 16 };	// T# в d[0..7], S# в d[8..11]
+		FillSlots( &one, d, NULL, NULL, 0, NULL, NULL, p );
+		memcpy( tab + ( sd.index + 1 ) * RS_BINDING_STRIDE, d, 48 );
+	}
+	ud[sh->tableReg] = (uint32_t)(uintptr_t)tab;
+}
+
 static uint32_t PrimType( GLenum mode )
 {
 	switch ( mode ) { case GL_POINTS: return 1; case GL_LINES: return 2; case GL_LINE_STRIP: return 3; case GL_TRIANGLE_STRIP: return 6; case GL_TRIANGLE_FAN: return 5; }
@@ -1356,6 +1387,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	}
 	void *vcb = Upload( p->vsCB.data(), p->vsCB.size() );
 	FillSlots( vs, vsud, NULL, vcb, (int)p->vsCB.size(), emu ? FetchCodeIdx( p->nAttribs, idx32 ) : FetchCode( p->nAttribs ), vtab, p );
+	FillTable( vs, vsud, vcb, (int)p->vsCB.size(), p );
 	uint64_t a = (uint64_t)(uintptr_t)vs->code;
 	const uint32_t vsr[4] = { (uint32_t)( a >> 8 ), (uint32_t)( a >> 40 ), vs->hdr[4], vs->hdr[5] };
 	SetRegs( 0x76, 0x2C00, 0x2C48, vsr, 4 );
@@ -1366,6 +1398,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	if ( ext ) memset( ext, 0, 1024 );
 	void *pcb = Upload( p->psCB.data(), p->psCB.size() );
 	FillSlots( ps, psud, ext, pcb, (int)p->psCB.size(), NULL, NULL, p );
+	FillTable( ps, psud, pcb, (int)p->psCB.size(), p );
 	a = (uint64_t)(uintptr_t)ps->code;
 	const uint32_t psr[4] = { (uint32_t)( a >> 8 ), (uint32_t)( a >> 40 ), ps->hdr[4], ps->hdr[5] };
 	SetRegs( 0x76, 0x2C00, 0x2C08, psr, 4 );
@@ -1633,7 +1666,55 @@ void glClearDepthf( GLfloat d ) { s_clearDepth = d; }
 void glClearStencil( GLint ) {}
 GLenum glClientWaitSync( GLsync, GLbitfield, GLuint64 ) { return GL_ALREADY_SIGNALED_; }
 void glColorMask( GLboolean r, GLboolean g, GLboolean b, GLboolean a ) { s_colorMask[0] = r; s_colorMask[1] = g; s_colorMask[2] = b; s_colorMask[3] = a; }
-void glCompileShader( GLuint ) { }
+// RoStation: GLSL ES 3.00 -> код видеокарты на самой консоли (native/glsl_compiler.cpp)
+void glCompileShader( GLuint id )
+{
+	if ( !s_shaders.count( id ) ) { GlError( GL_INVALID_VALUE ); return; }
+	Shader *sh = s_shaders[id];
+	sh->valid = false;
+	// таблицы ресурсов передаются 32-битным адресом: старшая половина у всего пула одна
+	const uint32_t hi = (uint32_t)( (uintptr_t)s_upload[0] >> 32 );
+	if ( (uint32_t)( ( (uintptr_t)s_upload[0] + UPLOAD_BYTES - 1 ) >> 32 ) != hi || (uint32_t)( (uintptr_t)s_upload[1] >> 32 ) != hi ||
+	     (uint32_t)( ( (uintptr_t)s_upload[1] + UPLOAD_BYTES - 1 ) >> 32 ) != hi )
+	{
+		sh->log = "resource tables cross a 4 GiB boundary";
+		return;
+	}
+	RsShader rs;
+	const bool vertex = sh->type == GL_VERTEX_SHADER;
+	struct Job { bool vertex, ok; const char *src; uint32_t hi; RsShader *rs; } job = { vertex, false, sh->source.c_str(), hi, &rs };
+	// компилятору нужен большой стек, а вызвать нас могут из любого потока
+	pthread_attr_t at; pthread_t th;
+	pthread_attr_init( &at ); pthread_attr_setstacksize( &at, 8 << 20 );
+	const int e = pthread_create( &th, &at, []( void *p ) -> void * { Job *j = (Job *)p; j->ok = RsCompileGlsl( j->vertex, j->src, j->hi, *j->rs ); return NULL; }, &job );
+	pthread_attr_destroy( &at );
+	if ( e ) { sh->log = "no thread for the shader compiler"; return; }
+	pthread_join( th, NULL );
+	bool ok = job.ok;
+	if ( ok && vertex && !rs.samplers.empty() ) { ok = false; rs.log += "textures in vertex shaders are not supported yet"; }
+	for ( auto &t : rs.samplers ) if ( t.binding < 1 || t.binding > 16 ) { ok = false; rs.log += "bad texture binding"; }
+	if ( ok && rs.regs.size() > 64 ) { ok = false; rs.log += "shader header is too long"; }
+	sh->log = rs.log;
+	if ( !ok ) return;
+	if ( sh->code ) GpuFreeLater( sh->code, sh->codeBytes + 256 );
+	sh->codeBytes = rs.code.size();
+	sh->code = GpuAlloc( sh->codeBytes + 256, 256 );
+	if ( !sh->code ) { sh->log = "no video memory"; return; }
+	memcpy( sh->code, rs.code.data(), sh->codeBytes );
+	sh->hdrDw = (int)rs.regs.size();
+	memcpy( sh->hdr, rs.regs.data(), rs.regs.size() * 4 );
+	// загрузчик вершин пишет в s[12:15]: шейдеру нужно не меньше 24 SGPR (поле SGPRS, шаг 8)
+	if ( vertex && ( sh->hdr[4] >> 6 & 15 ) < 2 ) sh->hdr[4] = ( sh->hdr[4] & ~( 15u << 6 ) ) | 2u << 6;
+	sh->slots.clear();
+	if ( vertex ) sh->slots = { 0x12u, 0x17u | 2u << 16 };		// загрузчик в s[0:1], таблица вершин в s[2:3]
+	sh->tableReg = rs.tableReg;
+	sh->cbSize = rs.cbSize;
+	sh->elems.clear(); sh->samplers.clear();
+	for ( auto &u : rs.uniforms ) sh->elems.push_back( { u.name, u.offset, u.size, u.count } );
+	for ( auto &t : rs.samplers ) sh->samplers.push_back( { t.name, t.binding - 1 } );
+	sh->ins = rs.ins; sh->outs = rs.outs; sh->inLocs = rs.inLocs;
+	sh->valid = true;
+}
 // ---- сжатые текстуры (DXT1/3/5) распаковываем при загрузке в RGBA8:
 // в линейной раскладке видеокарта PS4 на BC-форматах зависала (кадр 3, опыт notex)
 static inline void Rgb565( uint16_t c, uint8_t *o )
@@ -1939,12 +2020,18 @@ void glGetProgramiv( GLuint id, GLenum pname, GLint *v )
 		*v = s_programs.count( id ) && s_programs[id]->linked ? 1 : 0;
 }
 void glGetQueryObjectuiv( GLuint, GLenum, GLuint *v ) { if ( v ) *v = 1; }
-void glGetShaderInfoLog( GLuint, GLsizei, GLsizei *len, GLchar *log ) { if ( len ) *len = 0; if ( log ) log[0] = 0; }
+void glGetShaderInfoLog( GLuint id, GLsizei cap, GLsizei *len, GLchar *log )
+{
+	int n = 0;
+	if ( log && cap > 0 && s_shaders.count( id ) ) n = snprintf( log, cap, "%s", s_shaders[id]->log.c_str() );
+	if ( len ) *len = n >= cap ? cap - 1 : n;
+}
 void glGetShaderiv( GLuint id, GLenum pname, GLint *v )
 {
 	if ( !v ) return;
 	*v = 0;
 	if ( pname == GL_COMPILE_STATUS ) *v = s_shaders.count( id ) && s_shaders[id]->valid ? 1 : 0;
+	else if ( pname == GL_INFO_LOG_LENGTH ) *v = s_shaders.count( id ) ? (GLint)s_shaders[id]->log.size() + 1 : 0;
 	else if ( pname == GL_SHADER_TYPE ) *v = s_shaders.count( id ) ? (GLint)s_shaders[id]->type : 0;
 }
 const GLubyte *glGetString( GLenum name )
@@ -2119,7 +2206,13 @@ void glShaderBinary( GLsizei n, const GLuint *ids, GLenum, const void *bin, GLsi
 		}
 	}
 }
-void glShaderSource( GLuint, GLsizei, const GLchar *const *, const GLint * ) { }
+void glShaderSource( GLuint id, GLsizei n, const GLchar *const *text, const GLint *len )
+{
+	if ( !s_shaders.count( id ) ) { GlError( GL_INVALID_VALUE ); return; }
+	std::string &to = s_shaders[id]->source;
+	to.clear();
+	for ( GLsizei i = 0; i < n; i++ ) if ( len && len[i] >= 0 ) to.append( text[i], len[i] ); else to.append( text[i] );
+}
 void glStencilFunc( GLenum, GLint, GLuint ) {}
 void glStencilFuncSeparate( GLenum, GLenum, GLint, GLuint ) {}
 void glStencilMask( GLuint ) {}

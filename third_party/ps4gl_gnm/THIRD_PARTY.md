@@ -36,4 +36,7 @@ This is an altered version: `tools/gen_heap.py` removes the SDL wrappers, replac
 
 ## Changes made in RoStation
 
-This copy differs from the upstream commit in `UPSTREAM_COMMIT` in one way: `glClear` honours `GL_SCISSOR_TEST` (`EmitScissor` in `src/ps4gl.cpp`). Upstream cleared the whole target.
+This copy differs from the upstream commit in `UPSTREAM_COMMIT` in two ways, both in `src/ps4gl.cpp`:
+
+- `glClear` honours `GL_SCISSOR_TEST` (`EmitScissor`). Upstream cleared the whole target.
+- `glShaderSource` and `glCompileShader` work: `native/glsl_compiler.cpp` turns the text into GPU code, and `FillTable` passes its resources. Upstream accepted only shaders built on a PC.

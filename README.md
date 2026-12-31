@@ -13,9 +13,20 @@
 3. Подвигайте стики: камера должна поворачиваться. Подождите 30 секунд, пока накопится статистика кадров.
 4. Нажмите ТРЕУГОЛЬНИК. Должен появиться зелёный квадрат: левый стик двигает его, X меняет цвет, OPTIONS возвращает назад.
    Это отдельное Android-приложение, загруженное нашим слоем. Если консоль запретит исполнение, программа покажет код ошибки или закроется.
-5. Заберите по FTP `/data/rostation/log.txt` и `/data/ps4gl/log.txt`.
+5. Нажмите КВАДРАТ. Консоль сама скомпилирует шейдеры из текста, и те же кубы станут рамками с просветами, которые качаются волной.
+   Повторное нажатие возвращает старые шейдеры.
+6. Заберите по FTP `/data/rostation/log.txt` и `/data/ps4gl/log.txt`.
 
 Проба не повышает привилегии и пишет только в эти две папки.
+
+## Обновление без переустановки
+
+Начиная с 0.2.0 программа при запуске смотрит в `/data/rostation/update`. Положите туда по FTP сначала `eboot.bin`
+(из `build/pkg/stage`), затем `version.txt` с номером версии, например `0.2.1`. Более новая версия запустится сама.
+Если она не дожила до 120 кадров, в следующий раз запустится встроенная. L1 при запуске тоже выбирает встроенную.
+На консоли это ещё не проверено.
+
+Пакет можно ставить и без флешки: положить PKG по FTP в `/data/pkg` и выбрать источник `Hdd` в Package Installer GoldHEN.
 
 ## Сборка
 
@@ -25,10 +36,19 @@
 
     rustup target add x86_64-unknown-freebsd x86_64-linux-android
     # OO_PS4_TOOLCHAIN указывает на папку OpenOrbis/PS4Toolchain
+    # один раз собрать компилятор шейдеров: <deps> содержит репозитории из списка ниже
+    git -C <deps>/opengnm-psbc apply "$PWD/native/opengnm-psbc.patch"
+    sh tools/psbc-gen.sh <deps>/opengnm-psbc
+    sh tools/build-shaderc.sh <deps> build/shaderc
     cargo xtask pkg        # build/pkg/*.pkg
     cargo xtask guest      # только тестовое Android-приложение
     cargo xtask selftest   # build/selftest/eboot.bin для shadPS4, без графики
     cargo test
+
+Компилятору шейдеров нужны [opengnm-psbc](https://github.com/PS4-OpenGNM/opengnm-psbc) `28697f00` (внутри Mesa: NIR и ACO),
+[opengnm](https://github.com/PS4-OpenGNM/opengnm) `4b295ca5`, [glslang](https://github.com/KhronosGroup/glslang) 15.4.0 `8a85691a`,
+[Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) `b32b336a`, [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) `ce4f29cd`
+и модули Python `mako` и `pyyaml`.
 
 Сборка проверена на Ubuntu 24.04. На Windows она ещё не проверялась.
 
@@ -40,5 +60,5 @@
 
 ## Лицензии
 
-Код проекта: GPL-3.0-or-later. `third_party/ps4gl_gnm`: MIT, взят без изменений из
+Код проекта: GPL-3.0-or-later. `third_party/ps4gl_gnm`: MIT, с двумя отмеченными изменениями (`THIRD_PARTY.md`), взят из
 [markabrazuk336-maker/PS4GL_GNM](https://github.com/markabrazuk336-maker/PS4GL_GNM), коммит в `UPSTREAM_COMMIT`.

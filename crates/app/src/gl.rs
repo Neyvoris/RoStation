@@ -1,5 +1,6 @@
 //! OpenGL ES 2 subset provided by PS4GL_GNM (third_party/ps4gl_gnm), which drives the GPU.
 #![allow(non_snake_case)]
+use alloc::string::String;
 use core::ffi::{c_char, c_void};
 
 macro_rules! gl { ($(fn $n:ident($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {
@@ -17,6 +18,13 @@ gl! {
     fn glDisable(c: u32);
     fn glBlendFunc(s: u32, d: u32);
     fn glCreateShader(t: u32) -> u32;
+    fn glShaderSource(s: u32, n: i32, t: *const *const c_char, l: *const i32);
+    fn glCompileShader(s: u32);
+    fn glGetShaderiv(s: u32, n: u32, v: *mut i32);
+    fn glGetShaderInfoLog(s: u32, n: i32, l: *mut i32, t: *mut u8);
+    fn glUniform4fv(l: i32, n: i32, v: *const f32);
+    fn glUniform3f(l: i32, a: f32, b: f32, c: f32);
+    fn glUniform1f(l: i32, v: f32);
     fn glShaderBinary(n: i32, s: *const u32, f: u32, d: *const c_void, l: i32);
     fn glCreateProgram() -> u32;
     fn glAttachShader(p: u32, s: u32);
@@ -32,6 +40,7 @@ gl! {
     fn glBindBuffer(t: u32, b: u32);
     fn glBufferData(t: u32, n: isize, d: *const c_void, u: u32);
     fn glEnableVertexAttribArray(i: u32);
+    fn glDisableVertexAttribArray(i: u32);
     fn glVertexAttribPointer(i: u32, n: i32, t: u32, norm: u8, stride: i32, p: *const c_void);
     fn glGenTextures(n: i32, t: *mut u32);
     fn glActiveTexture(t: u32);
@@ -59,6 +68,120 @@ unsafe fn program(vs: &[u8], fs: &[u8]) -> Result<u32, &'static str> {
     let mut ok = 0;
     glGetProgramiv(p, 0x8B82, &mut ok);
     if ok == 0 { Err("shader program did not link") } else { Ok(p) }
+}
+
+pub const LIVE_VS: &core::ffi::CStr = match core::ffi::CStr::from_bytes_with_nul(concat!(include_str!("../shaders/live.vert"), "\0").as_bytes()) { Ok(s) => s, Err(_) => panic!() };
+pub const LIVE_FS: &core::ffi::CStr = match core::ffi::CStr::from_bytes_with_nul(concat!(include_str!("../shaders/live.frag"), "\0").as_bytes()) { Ok(s) => s, Err(_) => panic!() };
+
+fn text(b: &[u8]) -> String { String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned() }
+
+/// Runs only the compiler: code size and checksum. The same text must give the same checksum
+/// on a PC and on the console.
+#[cfg(feature = "no-gpu-selftest")]
+pub fn compile_check(vertex: bool, src: &core::ffi::CStr) -> Result<(i32, u32), String> {
+    extern "C" { fn rs_compile_check(vertex: i32, src: *const c_char, sum: *mut u32, log: *mut u8, cap: i32) -> i32; }
+    let (mut sum, mut log) = (0, [0u8; 1024]);
+    match unsafe { rs_compile_check(vertex as i32, src.as_ptr(), &mut sum, log.as_mut_ptr(), 1024) } {
+        0 => Err(text(&log)),
+        n => Ok((n, sum)),
+    }
+}
+
+/// The way Android games make shaders: text in, compiled by the driver at run time.
+unsafe fn program_from_text(vs: &core::ffi::CStr, fs: &core::ffi::CStr) -> Result<u32, String> {
+    let p = glCreateProgram();
+    for (kind, src) in [(0x8B31, vs), (0x8B30, fs)] {
+        let s = glCreateShader(kind);
+        glShaderSource(s, 1, &src.as_ptr(), core::ptr::null());
+        glCompileShader(s);
+        let mut ok = 0;
+        glGetShaderiv(s, 0x8B81, &mut ok);
+        if ok == 0 {
+            let mut log = [0u8; 1024];
+            glGetShaderInfoLog(s, 1024, core::ptr::null_mut(), log.as_mut_ptr());
+            return Err(text(&log));
+        }
+        glAttachShader(p, s);
+    }
+    glLinkProgram(p);
+    let mut ok = 0;
+    glGetProgramiv(p, 0x8B82, &mut ok);
+    if ok == 0 { Err("program did not link".into()) } else { Ok(p) }
+}
+
+unsafe fn texture(w: usize, f: impl Fn(usize, usize) -> u32) -> u32 {
+    let px: alloc::vec::Vec<u32> = (0..w * w).map(|i| f(i % w, i / w)).collect();
+    let mut t = 0;
+    glGenTextures(1, &mut t);
+    glBindTexture(TEX2D, t);
+    for (k, x) in [(0x2801, 0x2601), (0x2800, 0x2601), (0x2802, 0x2901), (0x2803, 0x2901)] { glTexParameteri(TEX2D, k, x); }
+    glTexImage2D(TEX2D, 0, RGBA as i32, w as i32, w as i32, 0, RGBA, 0x1401, px.as_ptr().cast());
+    t
+}
+
+/// The same 200 cubes, drawn with shaders that the console itself compiled from text.
+pub struct Live { program: u32, vb: u32, tex: [u32; 2], place: i32, time: i32, view: i32, light: i32 }
+impl Live {
+    /// # Safety
+    /// Same thread as `Scene::new`.
+    pub unsafe fn new() -> Result<Self, String> {
+        let program = program_from_text(LIVE_VS, LIVE_FS)?;
+        // Eight copies of the cube: the shader picks the place by vertex number.
+        let one = cube_mesh();
+        let mut v = alloc::vec::Vec::with_capacity(one.len() * 8);
+        for _ in 0..8 { v.extend_from_slice(&one) }
+        let vb = buffer(&v);
+        // A frame with see-through holes (tests discard) and a fine checker.
+        let albedo = texture(64, |x, y| if x / 8 == 0 || x / 8 == 7 || y / 8 == 0 || y / 8 == 7 { 0xFFFF_FFFF }
+            else if (24..40).contains(&x) && (24..40).contains(&y) { 0 } else { 0xFFC0_C0C0 });
+        let detail = texture(32, |x, y| if (x / 16 + y / 16) % 2 == 0 { 0xFFFF_FFFF } else { 0xFF90_9090 });
+        let u = |n: &core::ffi::CStr| glGetUniformLocation(program, n.as_ptr());
+        let l = Live { program, vb, tex: [albedo, detail], place: u(c"u_place"), time: u(c"u_time"), view: u(c"u_viewProj"), light: u(c"u_light") };
+        glUseProgram(program);
+        glUniform1i(u(c"u_albedo"), 0);
+        glUniform1i(u(c"u_detail"), 1);
+        if l.place < 0 || l.time < 0 || l.view < 0 || l.light < 0 { return Err("a uniform is missing".into()) }
+        match glGetError() { 0 => Ok(l), e => Err(alloc::format!("OpenGL error {e:#x}")) }
+    }
+
+    unsafe fn draw(&self, view: &M4, time: f32) {
+        glUseProgram(self.program);
+        glBindBuffer(ARRAY, self.vb);
+        attribs(self.program, 32, &[(c"a_pos", 3, 0), (c"a_normal", 3, 12), (c"a_uv", 2, 24)]);
+        for i in 0..2 { glActiveTexture(0x84C0 + i as u32); glBindTexture(TEX2D, self.tex[i]); }
+        glUniformMatrix4fv(self.view, 1, 0, view.as_ptr());
+        glUniform1f(self.time, time);
+        glUniform3f(self.light, 0.37, 0.84, 0.40);
+        for batch in 0..CUBES / 8 {
+            let mut p = [0f32; 32];
+            for k in 0..8 {
+                let at = place(batch * 8 + k);
+                p[k * 4..k * 4 + 3].copy_from_slice(&at);
+                p[k * 4 + 3] = 0.9;
+            }
+            glUniform4fv(self.place, 8, p.as_ptr());
+            glDrawArrays(4, 0, 36 * 8);
+        }
+        for l in 0..3 { glDisableVertexAttribArray(l) }
+    }
+}
+
+fn place(i: usize) -> [f32; 3] { [((i % 10) as f32 - 4.5) * 3.0, (i / 100) as f32 * 3.0 - 1.5, ((i / 10 % 10) as f32 - 4.5) * 3.0] }
+
+/// Six faces, two triangles each: position, normal, texture coordinate.
+fn cube_mesh() -> alloc::vec::Vec<f32> {
+    let mut v = alloc::vec::Vec::with_capacity(36 * 8);
+    for axis in 0..3 {
+        for s in [1.0f32, -1.0] {
+            for (a, b) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let (mut p, mut n) = ([0.0f32; 3], [0.0f32; 3]);
+                p[axis] = s; p[(axis + 1) % 3] = a * s; p[(axis + 2) % 3] = b;
+                n[axis] = s;
+                v.extend_from_slice(&p); v.extend_from_slice(&n); v.extend_from_slice(&[(a + 1.0) / 2.0, (b + 1.0) / 2.0]);
+            }
+        }
+    }
+    v
 }
 
 unsafe fn attribs(p: u32, stride: usize, list: &[(&core::ffi::CStr, i32, usize)]) {
@@ -99,19 +222,7 @@ impl Scene {
         macro_rules! sb { ($n:literal) => { include_bytes!(concat!(env!("ROSTATION_GEN"), "/", $n, ".sb")) } }
         let cube = program(sb!("cube.vert"), sb!("cube.frag"))?;
         let hud = program(sb!("hud.vert"), sb!("hud.frag"))?;
-        // Six faces, two triangles each: position + normal.
-        let mut v = alloc::vec::Vec::with_capacity(36 * 6);
-        for axis in 0..3 {
-            for s in [1.0f32, -1.0] {
-                for (a, b) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                    let (mut p, mut n) = ([0.0f32; 3], [0.0f32; 3]);
-                    p[axis] = s; p[(axis + 1) % 3] = a * s; p[(axis + 2) % 3] = b;
-                    n[axis] = s;
-                    v.extend_from_slice(&p); v.extend_from_slice(&n);
-                }
-            }
-        }
-        let cube_vb = buffer(&v);
+        let cube_vb = buffer(&cube_mesh());
         // Panel in the upper left corner, texels doubled: x, y, u, v.
         let (r, b) = (-1.0 + 2.0 * 1024.0 / 1920.0, 1.0 - 2.0 * 512.0 / 1080.0);
         let hud_vb = buffer(&[-1.0, b, 0.0, 1.0, r, b, 1.0, 1.0, r, 1.0, 1.0, 0.0, -1.0, b, 0.0, 1.0, r, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 0.0]);
@@ -133,7 +244,7 @@ impl Scene {
 
     /// # Safety
     /// Same thread as `new`.
-    pub unsafe fn draw(&self, yaw: f32, pitch: f32, dist: f32) {
+    pub unsafe fn draw(&self, live: Option<(&Live, f32)>, yaw: f32, pitch: f32, dist: f32) {
         glDisable(0x0C11); // scissor
         glDisable(0x0BE2); // blend
         glEnable(0x0B71);  // depth test
@@ -148,16 +259,18 @@ impl Scene {
         let proj = [f * 9.0 / 16.0, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, (far + near) / (near - far), -1.0, 0.0, 0.0, 2.0 * far * near / (near - far), 0.0];
         let back = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -dist, 1.0];
         let view = mul(&proj, &mul(&back, &mul(&rx, &ry)));
+        if let Some((l, time)) = live { l.draw(&view, time) } else {
         glUseProgram(self.cube);
         glBindBuffer(ARRAY, self.cube_vb);
-        attribs(self.cube, 24, &[(c"a_pos", 3, 0), (c"a_normal", 3, 12)]);
+        attribs(self.cube, 32, &[(c"a_pos", 3, 0), (c"a_normal", 3, 12)]);
         let (mvp, color) = (glGetUniformLocation(self.cube, c"u_mvp".as_ptr()), glGetUniformLocation(self.cube, c"u_color".as_ptr()));
         for i in 0..CUBES {
-            let (x, y, z) = ((i % 10) as f32 - 4.5, (i / 100) as f32 * 3.0 - 1.5, (i / 10 % 10) as f32 - 4.5);
-            let model = [0.9, 0.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0, 0.9, 0.0, x * 3.0, y, z * 3.0, 1.0];
+            let [x, y, z] = place(i);
+            let model = [0.9, 0.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0, 0.9, 0.0, x, y, z, 1.0];
             glUniformMatrix4fv(mvp, 1, 0, mul(&view, &model).as_ptr());
             glUniform4f(color, 0.3 + (i % 10) as f32 * 0.07, 0.35 + (i / 10 % 10) as f32 * 0.06, 0.9 - (i % 7) as f32 * 0.08, 1.0);
             glDrawArrays(4, 0, 36);
+        }
         }
         glDisable(0x0B71);
         glEnable(0x0BE2);

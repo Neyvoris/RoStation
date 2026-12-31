@@ -6,6 +6,7 @@
 extern crate alloc;
 mod gl;
 mod orbis;
+mod update;
 use alloc::{ffi::CString, format, string::String, vec::Vec};
 use android_loader::{Image, Memory, Prot};
 use android_runtime::{input::*, Activity, Platform};
@@ -103,9 +104,11 @@ extern "C" {
 }
 
 /// The libc names the sample needs, plus GLES 2 calls that PS4GL really implements.
-/// Run-time GLSL is missing here on purpose: PS4GL's glShaderSource does nothing.
+/// Run-time GLSL goes to native/glsl_compiler.cpp.
 fn symbol(name: &str) -> Option<usize> {
-    const GL: &[&str] = &["glClear", "glClearColor", "glEnable", "glDisable", "glScissor", "glViewport", "glGetError"];
+    const GL: &[&str] = &["glClear", "glClearColor", "glEnable", "glDisable", "glScissor", "glViewport", "glGetError",
+        "glCreateShader", "glShaderSource", "glCompileShader", "glGetShaderiv", "glGetShaderInfoLog", "glCreateProgram",
+        "glAttachShader", "glLinkProgram", "glGetProgramiv", "glUseProgram"];
     match name {
         "pthread_create" => Some(pthread_create as *const () as usize),
         "pthread_join" => Some(pthread_join as *const () as usize),
@@ -184,6 +187,22 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
     });
     log(&format!("selftest: pad open {}, read {}", pad.is_ok(), pad.as_ref().is_ok_and(|p| p.read().is_some())));
     log(&format!("selftest: code block {}; fs:0x28 {}", exec_limit(), canary_test()));
+    extern "C" fn compile(_: *mut u8) -> *mut u8 {
+        for (vertex, src) in [(true, gl::LIVE_VS), (false, gl::LIVE_FS), (true, gl::LIVE_VS)] {
+            let t = orbis::now_us();
+            let r = gl::compile_check(vertex, src);
+            log(&format!("selftest: shader {r:x?} in {} us", orbis::now_us() - t));
+        }
+        core::ptr::null_mut()
+    }
+    extern "C" { fn pthread_attr_init(a: *mut usize) -> i32; fn pthread_attr_setstacksize(a: *mut usize, n: usize) -> i32; }
+    unsafe {
+        let (mut at, mut t) = (0usize, 0usize);
+        pthread_attr_init(&mut at);
+        pthread_attr_setstacksize(&mut at, 8 << 20);
+        pthread_create(&mut t, (&raw const at).cast(), compile, core::ptr::null_mut());
+        pthread_join(t, core::ptr::null_mut());
+    }
     log(&format!("selftest: exec memory {:?}", exec_test(0x4000)));
     match start_guest() {
         Ok(mut a) => {
@@ -212,6 +231,10 @@ pub extern "C" fn main() -> i32 {
     if let Err((f, e)) = &pad { info.push(format!("controller: {f} failed {e:#x}")); }
     for l in &info { log(l); }
 
+    let l1 = pad.as_ref().is_ok_and(|p| (0..20).any(|_| { orbis::sleep_us(5000); p.read().is_some_and(|d| d.buttons & 0x400 != 0) }));
+    info.push(format!("update: {}", update::start_newest(l1)));
+    log(info.last().unwrap());
+
     #[cfg(feature = "no-gpu-selftest")]
     if true { selftest(&pad) }
 
@@ -231,10 +254,13 @@ pub extern "C" fn main() -> i32 {
 
     let mut px = alloc::vec![0u32; gl::HUD_W * gl::HUD_H];
     let (mut prev, mut frames, mut n) = (Pad::default(), Frames::default(), 0u32);
+    let mut drawn = 0u32;
     let (mut yaw, mut pitch, mut dist) = (0.6f32, 0.45f32, 38.0f32);
     let mut perf = String::from("measuring...");
     let mut android = String::from("not tested: press TRIANGLE");
     let mut gates: Vec<String> = Vec::new();
+    let (mut live, mut live_on): (Option<gl::Live>, bool) = (None, false);
+    let mut shaders = String::from("not tested: press SQUARE");
     loop {
         let t0 = orbis::now_us();
         // Read the controller as late as possible, right before the frame that uses it.
@@ -247,6 +273,24 @@ pub extern "C" fn main() -> i32 {
         pitch = (pitch + a[1] * 0.03).clamp(-1.4, 1.4);
         dist = (dist + a[3] * 0.5).clamp(12.0, 90.0);
 
+        if pressed & 0x8000 != 0 { // SQUARE
+            if live.is_none() {
+                log("SQUARE: compiling shaders from text (if this is the last line, the compiler crashed)");
+                let t = orbis::now_us();
+                match unsafe { gl::Live::new() } {
+                    Ok(l) => {
+                        shaders = format!("compiled here in {:.1} ms", (orbis::now_us() - t) as f32 / 1000.0);
+                        live = Some(l);
+                    }
+                    Err(e) => shaders = format!("failed: {e}"),
+                }
+                log(&format!("shaders: {shaders}"));
+            }
+            live_on = !live_on && live.is_some();
+            if live_on { log("drawing with the new shaders (if this is the last line, the GPU refused them)") }
+            frames = Frames::default();
+            n = 0;
+        }
         if pressed & TRIANGLE != 0 {
             log(&format!("TRIANGLE: Android test, {}", frames.report()));
             android = match exec_test(0x4000).map_err(|e| format!("exec memory refused: {e}")).and_then(|_| {
@@ -280,7 +324,7 @@ pub extern "C" fn main() -> i32 {
         }
 
         if n % 30 == 0 {
-            if n % 120 == 0 && n > 0 { perf = frames.report(); if n % 1200 == 0 { log(&perf) } }
+            if n % 120 == 0 && n > 0 { perf = frames.report(); if n % 1200 == 0 || n == 120 { log(&format!("{perf}{}", if live_on { "  (new shaders)" } else { "" })) } }
             let mut l = info.clone();
             l.push(format!("GPU scene: {} cubes, 1920x1080", gl::CUBES));
             l.push(perf.clone());
@@ -288,16 +332,20 @@ pub extern "C" fn main() -> i32 {
                 Some(d) => format!("pad {:06x} L {:?} R {:?} L2 {} R2 {}", d.buttons, d.left, d.right, d.l2, d.r2),
                 None => "pad: no input".into(),
             });
+            l.push(format!("Shaders: {shaders}{}", if live_on { ", in use" } else { "" }));
             l.push(format!("Android: {android}"));
             l.extend(gates.iter().cloned());
             l.push(String::new());
+            l.push("SQUARE: shaders compiled on the console, on and off".into());
             l.push("sticks: camera   TRIANGLE: Android library test".into());
             l.push("in the test: left stick, X changes colour, OPTIONS returns".into());
             l.push("log: /data/rostation/log.txt".into());
             render_text(&mut px, &l);
             unsafe { scene.set_text(&px) }
         }
-        unsafe { scene.draw(yaw, pitch, dist) }
+        unsafe { scene.draw(live.as_ref().filter(|_| live_on).map(|l| (l, orbis::now_us() as f32 / 1e6)), yaw, pitch, dist) }
+        if drawn == 120 { update::confirm(); log("running well") }
+        drawn = drawn.saturating_add(1);
         let cpu = orbis::now_us() - t0;
         unsafe { gl::ps4glSwapBuffers() }
         frames.tick(orbis::now_us(), cpu);
