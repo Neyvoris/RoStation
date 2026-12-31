@@ -117,7 +117,7 @@
 - Threads of the client share the cores in turns, the log is written by a thread of its own, and R1 also makes one connection step by step for the log.
 - Not run on the console yet.
 
-## 0.11.1 on the PS4 Pro and 0.11.2, 31.12.2026
+## 0.11.1 on the PS4 Pro and 0.11.3, 31.12.2026
 
 0.11.1 on the console:
 
@@ -128,7 +128,7 @@
 - Play did nothing: nobody listened to `Game.launch`.
 - Graphics checks: 12 of 15 passed. Cube map level 1, several colour targets and `gl_InstanceID` failed.
 
-0.11.2, checked in the emulator only (no GPU there):
+0.11.3 (0.11.2 plus telling the game who signed in), checked in the emulator only (no GPU there):
 
 - The console fetches the settings document itself (not run in the emulator).
 - `Game.launch` starts the game: the client logs `launchUGCGame` and stops without a network because it lacks its in-game patch.

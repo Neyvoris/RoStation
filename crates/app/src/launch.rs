@@ -20,6 +20,10 @@ extern "C" {
     fn cordial_appbridge_call_bare(f: usize, e: E, n: usize) -> c_int;
     fn cordial_appbridge_update_surface_app(f: usize, assets: *const c_char, w: c_int, h: c_int, e: E, n: usize) -> c_int;
     fn cordial_take_game_left() -> c_int;
+    fn cordial_identity_publish(id: i64, name: *const c_char, shown: *const c_char, membership: i64, under13: c_int, subscription: c_int);
+    fn cordial_identity_clear();
+    fn cordial_identity_set_sinks(login: extern "C" fn(*const c_char), logout: extern "C" fn());
+    fn cordial_call_static_strings(f: usize, class: *const c_char, args: *const *const c_char, n: usize, e: E, en: usize) -> c_int;
 }
 
 /// The bus calls this on a thread of the client: only `step` may call back into it.
@@ -35,7 +39,7 @@ const NAMES: [&str; 7] = ["nativeAppBridgeV2StartGameWithParam", "nativeOnExperi
     "nativeOnFragmentStop", "nativeAppBridgeV2LeaveGame", "nativeAppBridgeV2UpdateSurfaceAppWithPlatformParams"];
 
 /// Belongs to the thread that plays the main thread of the Android application.
-pub struct Launch { calls: [usize; 7], playing: bool }
+pub struct Launch { calls: [usize; 7], user: usize, playing: bool }
 impl Launch {
     /// Before the menu starts.
     pub fn new(lib: &Library) -> Self {
@@ -43,7 +47,9 @@ impl Launch {
         let bus = lib.symbol("Java_com_roblox_universalapp_messagebus_MessageBus_doSubscribeRaw").map_or(0, |p| p as usize);
         if bus == 0 { log("game: this library has no message bus, Play will do nothing") }
         else { run("listening for Play", |e, n| unsafe { cordial_messagebus_subscribe(bus, c"Game.launch".as_ptr(), asked, e, n) }); }
-        Self { calls, playing: false }
+        unsafe { cordial_identity_set_sinks(signed_in, signed_out) }
+        let user = lib.symbol("Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetUserId").map_or(0, |p| p as usize);
+        Self { calls, user, playing: false }
     }
     fn bare(&self, which: &[usize]) {
         for &i in which { if self.calls[i] != 0 { run(NAMES[i], |e, n| unsafe { cordial_appbridge_call_bare(self.calls[i], e, n) }); } }
@@ -53,7 +59,10 @@ impl Launch {
         #[cfg(feature = "no-gpu-selftest")]
         {
             static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-            if N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 150 { asked(c"{\"placeId\":1818,\"joinAttemptOrigin\":\"check\"}".as_ptr()) }
+            if N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 150 { signed_in(c"{\"username\":\"check\",\"userId\":1,\"displayName\":\"check\",\"isUnder13\":false}".as_ptr()); asked(c"{\"placeId\":1818,\"joinAttemptOrigin\":\"check\"}".as_ptr()) }
+        }
+        if let Some(id) = USER.with(|u| u.take()) {
+            if self.user != 0 { run("nativeSetUserId", |e, n| unsafe { cordial_call_static_strings(self.user, c"com/roblox/engine/jni/NativeSettingsInterface".as_ptr(), [id.as_ptr()].as_ptr(), 1, e, n) }); }
         }
         for json in ASKED.with(core::mem::take) {
             let Some((values, names)) = parse(&json) else { log(&format!("game: Play sent {} bytes that are not understood", json.len())); continue };
@@ -111,46 +120,66 @@ fn string(b: &[u8], at: &mut usize) -> Option<String> {
     }
 }
 
-type Values = ([String; 13], [i64; 4]);
-/// The payload is one flat object. A number may come as text. `None`: not such an object, or no place.
-fn parse(json: &str) -> Option<(Values, Vec<String>)> {
+/// The keys and values of one flat JSON object; numbers and nested values as they are written.
+fn fields(json: &str) -> Option<Vec<(String, String)>> {
     let b = json.as_bytes();
-    let (mut v, mut names): (Values, _) = (Default::default(), Vec::new());
-    let mut at = 0;
+    let (mut all, mut at) = (Vec::new(), 0);
     let skip = |at: &mut usize| while b.get(*at).is_some_and(|c| c.is_ascii_whitespace()) { *at += 1 };
-    let mut eat = |at: &mut usize, c: u8| { skip(at); (b.get(*at) == Some(&c)).then(|| *at += 1) };
+    let eat = |at: &mut usize, c: u8| { skip(at); (b.get(*at) == Some(&c)).then(|| *at += 1) };
     eat(&mut at, b'{')?;
-    if eat(&mut at, b'}').is_none() {
-        loop {
-            eat(&mut at, b'"')?;
-            let key = string(b, &mut at)?;
-            eat(&mut at, b':')?;
-            let value = if eat(&mut at, b'"').is_some() { string(b, &mut at)? } else {
-                // A number, true, false, null, or something nested that is passed over.
-                let (from, mut deep) = (at, 0);
-                loop {
-                    match *b.get(at)? {
-                        b'"' => { at += 1; string(b, &mut at)?; continue }
-                        b'{' | b'[' => deep += 1,
-                        b'}' | b']' if deep > 0 => deep -= 1,
-                        b',' | b'}' if deep == 0 => break,
-                        _ => {}
-                    }
-                    at += 1;
+    if eat(&mut at, b'}').is_some() { return Some(all) }
+    loop {
+        eat(&mut at, b'"')?;
+        let key = string(b, &mut at)?;
+        eat(&mut at, b':')?;
+        let value = if eat(&mut at, b'"').is_some() { string(b, &mut at)? } else {
+            let (from, mut deep) = (at, 0);
+            loop {
+                match *b.get(at)? {
+                    b'"' => { at += 1; string(b, &mut at)?; continue }
+                    b'{' | b'[' => deep += 1,
+                    b'}' | b']' if deep > 0 => deep -= 1,
+                    b',' | b'}' if deep == 0 => break,
+                    _ => {}
                 }
-                json.get(from..at)?.trim().into()
-            };
-            let name = if key == "gameInstanceId" { "gameId" } else { &key };
-            if let Some(i) = STRINGS.iter().position(|s| *s == name) { if value != "null" { v.0[i] = value } names.push(key) }
-            else if let Some(i) = NUMBERS.iter().position(|s| *s == name) { v.1[i] = value.parse().ok()?; names.push(key) }
-            else { names.push(format!("({key})")) }
-            if eat(&mut at, b',').is_some() { continue }
-            eat(&mut at, b'}')?;
-            break;
-        }
+                at += 1;
+            }
+            json.get(from..at)?.trim().into()
+        };
+        all.push((key, value));
+        if eat(&mut at, b',').is_none() { return eat(&mut at, b'}').map(|_| all) }
+    }
+}
+
+type Values = ([String; 13], [i64; 4]);
+/// What Play sends. A number may come as text. `None`: not such an object, or no place.
+fn parse(json: &str) -> Option<(Values, Vec<String>)> {
+    let (mut v, mut names): (Values, _) = (Default::default(), Vec::new());
+    for (key, value) in fields(json)? {
+        let name = if key == "gameInstanceId" { "gameId" } else { &key };
+        if let Some(i) = STRINGS.iter().position(|s| *s == name) { if value != "null" { v.0[i] = value } names.push(key) }
+        else if let Some(i) = NUMBERS.iter().position(|s| *s == name) { v.1[i] = value.parse().ok()?; names.push(key) }
+        else { names.push(format!("({key})")) }
     }
     (v.1[0] > 0).then_some((v, names))
 }
+
+/// Roblox tells the Java side who signed in, and asks it again when a game starts. Kept in memory only, never logged.
+extern "C" fn signed_in(json: *const c_char) {
+    if json.is_null() { return }
+    let s = unsafe { CStr::from_ptr(json) }.to_string_lossy();
+    let all = fields(&s).unwrap_or_default();
+    let get = |k: &str| all.iter().find(|f| f.0 == k).map_or("", |f| &f.1);
+    let (id, name) = (get("userId").parse().unwrap_or(0i64), CString::new(get("username")).unwrap_or_default());
+    if id <= 0 || name.is_empty() { return log("account: signed in, but the message does not say who") }
+    let shown = CString::new(get("displayName")).unwrap_or_default();
+    unsafe { cordial_identity_publish(id, name.as_ptr(), shown.as_ptr(), get("membershipType").parse().unwrap_or(0), (get("isUnder13") == "true") as c_int, (get("hasRobloxSubscription") == "true") as c_int) }
+    USER.with(|u| *u = CString::new(format!("{id}")).ok());
+    log("account: signed in");
+}
+extern "C" fn signed_out() { unsafe { cordial_identity_clear() } log("account: signed out") }
+/// The number of the new user, until `step` has passed it to the client.
+static USER: Locked<Option<CString>> = Locked::new(None);
 
 /// For the check at the start: the reader above needs no client.
 pub fn check() -> bool {
