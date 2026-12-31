@@ -110,7 +110,8 @@ pub fn rename_file(a: &core::ffi::CStr, b: &core::ffi::CStr) -> i32 {
     extern "C" { fn sceKernelRename(a: *const c_char, b: *const c_char) -> i32; }
     unsafe { sceKernelRename(a.as_ptr(), b.as_ptr()) }
 }
-/// Copies a whole file. False when anything was cut short.
+/// Copies a whole file. The copy may be started like a program: without that right the system refuses
+/// it, and later uploads over it keep the wrong rights. False when anything went wrong.
 pub fn copy_file(from: &core::ffi::CStr, to: &core::ffi::CStr) -> bool {
     let mut b = alloc::vec![0u8; 1 << 20];
     unsafe {
@@ -125,7 +126,8 @@ pub fn copy_file(from: &core::ffi::CStr, to: &core::ffi::CStr) -> bool {
         }
         if good { extern "C" { fn ferror(f: *mut c_void) -> c_int; } good = ferror(i) == 0 && total > 0 }
         if !i.is_null() { fclose(i); }
-        if !o.is_null() { good &= fclose(o) == 0 }
+        extern "C" { fn fileno(f: *mut c_void) -> c_int; fn sceKernelFchmod(fd: c_int, mode: u32) -> c_int; }
+        if !o.is_null() { good &= sceKernelFchmod(fileno(o), 0o777) >= 0; good &= fclose(o) == 0 }
         good
     }
 }
