@@ -1020,6 +1020,23 @@ static uint32_t BlendFactor( GLenum f )
 static uint32_t BlendFunc( GLenum e ) { return e == 0x800A ? 1 : e == 0x800B ? 4 : e == 0x8007 ? 2 : e == 0x8008 ? 3 : 0; }
 static uint32_t CompareFunc( GLenum f ) { return f >= 0x0200 && f <= 0x0207 ? f - 0x0200 : 1; }
 
+// RoStation: вынесено из EmitTargetState, чтобы glClear тоже соблюдал GL_SCISSOR_TEST
+static void EmitScissor( const Target &t, bool useGlState )
+{
+	uint32_t gsc[2] = { 0x80000000u, ( (uint32_t)t.h << 16 ) | (uint32_t)t.w };
+	if ( useGlState && s_enabled[CapSlot( GL_SCISSOR_TEST )] )
+	{
+		int x0 = s_scissor[0] * t.scale, y0 = s_scissor[1] * t.scale;
+		int x1 = ( s_scissor[0] + s_scissor[2] ) * t.scale, y1 = ( s_scissor[1] + s_scissor[3] ) * t.scale;
+		if ( t.flipY ) { int a0 = t.h - y1, a1 = t.h - y0; y0 = a0; y1 = a1; }
+		if ( x0 < 0 ) x0 = 0; if ( y0 < 0 ) y0 = 0; if ( x1 > t.w ) x1 = t.w; if ( y1 > t.h ) y1 = t.h;
+		if ( x1 < x0 ) x1 = x0; if ( y1 < y0 ) y1 = y0;
+		gsc[0] = 0x80000000u | (uint32_t)x0 | ( (uint32_t)y0 << 16 );
+		gsc[1] = (uint32_t)x1 | ( (uint32_t)y1 << 16 );
+	}
+	SetRegs( 0x69, 0xA000, 0xA090, gsc, 2 );					// PA_SC_GENERIC_SCISSOR
+}
+
 // цель + окно + ножницы + глубина + смешивание; blendOn/depthOn — с учётом GL
 static void EmitTargetState( const Target &t, bool useGlState )
 {
@@ -1103,18 +1120,7 @@ static void EmitTargetState( const Target &t, bool useGlState )
 	Ctx( 0xA080, 0 );
 	SetRegs( 0x69, 0xA000, 0xA081, wsc, 2 );
 	SetRegs( 0x69, 0xA000, 0xA094, wsc, 2 );
-	uint32_t gsc[2] = { 0x80000000u, br };
-	if ( useGlState && s_enabled[CapSlot( GL_SCISSOR_TEST )] )
-	{
-		int x0 = s_scissor[0] * t.scale, y0 = s_scissor[1] * t.scale;
-		int x1 = ( s_scissor[0] + s_scissor[2] ) * t.scale, y1 = ( s_scissor[1] + s_scissor[3] ) * t.scale;
-		if ( t.flipY ) { int a0 = t.h - y1, a1 = t.h - y0; y0 = a0; y1 = a1; }
-		if ( x0 < 0 ) x0 = 0; if ( y0 < 0 ) y0 = 0; if ( x1 > t.w ) x1 = t.w; if ( y1 > t.h ) y1 = t.h;
-		if ( x1 < x0 ) x1 = x0; if ( y1 < y0 ) y1 = y0;
-		gsc[0] = 0x80000000u | (uint32_t)x0 | ( (uint32_t)y0 << 16 );
-		gsc[1] = (uint32_t)x1 | ( (uint32_t)y1 << 16 );
-	}
-	SetRegs( 0x69, 0xA000, 0xA090, gsc, 2 );					// PA_SC_GENERIC_SCISSOR
+	EmitScissor( t, useGlState );
 	Ctx( 0xA2D5, 0 );											// VGT_SHADER_STAGES_EN
 }
 
@@ -1448,7 +1454,7 @@ static void DoClear( GLbitfield mask )
 	if ( !GetTarget( s_drawFbo, t ) || !CmdRoom( 4096 ) ) return;
 	bool doColor = ( mask & GL_COLOR_BUFFER_BIT ) != 0, doDepth = ( mask & GL_DEPTH_BUFFER_BIT ) && t.depth;
 	// буфер глубины другого размера, чем цель: прямоугольник накроет его не целиком — заливаем DMA
-	if ( doDepth && ( t.dpitch > t.pitch + 64 || t.drows > t.rows + 64 || t.dpitch < t.w || t.drows < t.h ) )
+	if ( doDepth && !s_enabled[CapSlot( GL_SCISSOR_TEST )] && ( t.dpitch > t.pitch + 64 || t.drows > t.rows + 64 || t.dpitch < t.w || t.drows < t.h ) )
 	{
 		FlushCaches();
 		DmaFill( t.depth, F2U( s_clearDepth ), (size_t)t.dpitch * t.drows * 4 );
@@ -1459,6 +1465,7 @@ static void DoClear( GLbitfield mask )
 	// Тень регистров здесь надо забыть: с ней очистка ложилась только в часть цели
 	memset( s_ctxValid, 0, sizeof( s_ctxValid ) );
 	EmitTargetState( t, false );
+	EmitScissor( t, true );
 	uint32_t cm = doColor ? ( ( s_colorMask[0] ? 1 : 0 ) | ( s_colorMask[1] ? 2 : 0 ) | ( s_colorMask[2] ? 4 : 0 ) | ( s_colorMask[3] ? 8 : 0 ) ) : 0;
 	Ctx( 0xA08E, cm );												// CB_TARGET_MASK
 	Ctx( 0xA1E0, 0 );												// без смешивания

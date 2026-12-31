@@ -40,18 +40,58 @@ fn cpu_features() -> String {
 }
 
 /// Can this process run code that was not part of its executable? The whole Android layer
-/// depends on the answer, so each step is logged before it is tried.
-fn exec_test() -> Result<(), String> {
+/// depends on the answer, so each step is logged before it is tried. The first and the last
+/// page of the block are called.
+fn exec_test(len: usize) -> Result<(), String> {
     let mut m = orbis::Mem;
-    let p = m.map(0x4000).map_err(|e| format!("mmap {e:#x}"))?;
-    unsafe {
-        p.copy_from_nonoverlapping([0xB8, 0x2A, 0, 0, 0, 0xC3].as_ptr(), 6); // mov eax, 42; ret
-        log("exec test: mprotect(R+X)");
-        m.protect(p, 0x4000, Prot::RX).map_err(|e| format!("mprotect R+X {e:#x}"))?;
-        log("exec test: calling the page (if this is the last line, execution was refused)");
-        let r = core::mem::transmute::<*mut u8, extern "C" fn() -> i32>(p)();
-        if r == 42 { Ok(()) } else { Err(format!("returned {r}")) }
+    let p = m.map(len).map_err(|e| format!("mmap {e:#x}"))?;
+    let run = || unsafe {
+        let pages = [p, p.add(len - 0x4000)];
+        for c in pages { c.copy_from_nonoverlapping([0xB8, 0x2A, 0, 0, 0, 0xC3].as_ptr(), 6) } // mov eax, 42; ret
+        log(&format!("exec test: mprotect(R+X), {} KiB", len >> 10));
+        orbis::Mem.protect(p, len, Prot::RX).map_err(|e| format!("mprotect R+X {e:#x}"))?;
+        log("exec test: calling the pages (if this is the last line, execution was refused)");
+        for c in pages {
+            let r = core::mem::transmute::<*mut u8, extern "C" fn() -> i32>(c)();
+            if r != 42 { return Err(format!("returned {r}")) }
+        }
+        Ok(())
+    };
+    let r = run();
+    unsafe { m.unmap(p, len) }
+    r
+}
+
+/// Largest block, in MiB, that can hold library code. The Roblox engine is one very large library.
+fn exec_limit() -> String {
+    let mut best = String::from("none");
+    for mib in [64usize, 128, 256, 384] {
+        match exec_test(mib << 20) {
+            Ok(()) => best = format!("{mib} MiB OK"),
+            Err(e) => return format!("{best}, {mib} MiB: {e}"),
+        }
     }
+    best
+}
+
+/// Android x86-64 code reads its stack-protector value from fs:0x28 on every thread. The PS4
+/// owns that register, so the slot must be readable and must not change while a function runs.
+fn canary_test() -> String {
+    extern "C" fn probe(out: *mut u8) -> *mut u8 {
+        let read = || unsafe { let v: u64; core::arch::asm!("mov {}, fs:[0x28]", out(reg) v, options(nostack, readonly)); v };
+        let first = read();
+        let mut changed = 0u64;
+        for _ in 0..200 { orbis::sleep_us(500); if read() != first { changed += 1 } }
+        unsafe { *out.cast::<[u64; 2]>() = [first, changed] }
+        core::ptr::null_mut()
+    }
+    log("fs:0x28 test (if this is the last line, the slot is not readable)");
+    let (mut a, mut b, mut t) = ([0u64; 2], [0u64; 2], 0);
+    probe((&raw mut a).cast());
+    if unsafe { pthread_create(&mut t, core::ptr::null(), probe, (&raw mut b).cast()) } != 0 { return "no second thread".into() }
+    unsafe { pthread_join(t, core::ptr::null_mut()) };
+    log(&format!("fs:0x28 main {:#x}, thread {:#x}", a[0], b[0]));
+    match a[1] + b[1] { 0 => "readable, stable".into(), n => format!("changed {n} times") }
 }
 
 extern "C" {
@@ -143,7 +183,8 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
         },
     });
     log(&format!("selftest: pad open {}, read {}", pad.is_ok(), pad.as_ref().is_ok_and(|p| p.read().is_some())));
-    log(&format!("selftest: exec memory {:?}", exec_test()));
+    log(&format!("selftest: code block {}; fs:0x28 {}", exec_limit(), canary_test()));
+    log(&format!("selftest: exec memory {:?}", exec_test(0x4000)));
     match start_guest() {
         Ok(mut a) => {
             orbis::sleep_us(200_000);
@@ -193,6 +234,7 @@ pub extern "C" fn main() -> i32 {
     let (mut yaw, mut pitch, mut dist) = (0.6f32, 0.45f32, 38.0f32);
     let mut perf = String::from("measuring...");
     let mut android = String::from("not tested: press TRIANGLE");
+    let mut gates: Vec<String> = Vec::new();
     loop {
         let t0 = orbis::now_us();
         // Read the controller as late as possible, right before the frame that uses it.
@@ -207,7 +249,7 @@ pub extern "C" fn main() -> i32 {
 
         if pressed & TRIANGLE != 0 {
             log(&format!("TRIANGLE: Android test, {}", frames.report()));
-            android = match exec_test().map_err(|e| format!("exec memory refused: {e}")).and_then(|_| {
+            android = match exec_test(0x4000).map_err(|e| format!("exec memory refused: {e}")).and_then(|_| {
                 log("exec test passed");
                 start_guest().map_err(|e| format!("Android library failed: {e}"))
             }) {
@@ -227,6 +269,12 @@ pub extern "C" fn main() -> i32 {
                 Err(e) => e,
             };
             log(&format!("Android test: {android}"));
+            if gates.is_empty() {
+                gates.push(format!("code block: {}", exec_limit()));
+                log(&gates[0]);
+                gates.push(format!("fs:0x28: {}", canary_test()));
+                log(&gates[1]);
+            }
             frames = Frames::default();
             n = 0;
         }
@@ -241,6 +289,7 @@ pub extern "C" fn main() -> i32 {
                 None => "pad: no input".into(),
             });
             l.push(format!("Android: {android}"));
+            l.extend(gates.iter().cloned());
             l.push(String::new());
             l.push("sticks: camera   TRIANGLE: Android library test".into());
             l.push("in the test: left stick, X changes colour, OPTIONS returns".into());

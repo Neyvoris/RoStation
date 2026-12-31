@@ -22,6 +22,7 @@ extern "C" {
     fn sceKernelUsleep(us: u32) -> i32;
     fn sceKernelMmap(a: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64, out: *mut *mut c_void) -> i32;
     fn sceKernelMprotect(a: *const c_void, len: usize, prot: i32) -> i32;
+    fn sceKernelMunmap(a: *mut c_void, len: usize) -> i32;
     fn sceKernelDebugOutText(ch: i32, text: *const c_char, ...) -> i32;
     fn sceUserServiceInitialize(p: *const c_void) -> i32;
     fn sceUserServiceGetInitialUser(u: *mut i32) -> i32;
@@ -108,6 +109,7 @@ impl Controller {
 const RW: i32 = 3;
 /// Ordinary (flexible) memory through the documented kernel calls. No privileges are raised.
 pub struct Mem;
+impl Mem { pub unsafe fn unmap(&mut self, p: *mut u8, len: usize) { sceKernelMunmap(p.cast(), len); } }
 impl android_loader::Memory for Mem {
     fn map(&mut self, len: usize) -> Result<*mut u8, i32> {
         let mut p = ptr::null_mut();

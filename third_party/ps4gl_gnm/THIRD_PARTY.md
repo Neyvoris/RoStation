@@ -33,3 +33,7 @@ This is an altered version: `tools/gen_heap.py` removes the SDL wrappers, replac
 
 - [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) is licensed under GPLv3. Programs built with it link its libraries, and `tools/mkpkg.py` copies support files from your toolchain folder into the package. Check the toolchain's license before you distribute built packages.
 - [LLVM](https://llvm.org/) is licensed under Apache 2.0 with LLVM exceptions.
+
+## Changes made in RoStation
+
+This copy differs from the upstream commit in `UPSTREAM_COMMIT` in one way: `glClear` honours `GL_SCISSOR_TEST` (`EmitScissor` in `src/ps4gl.cpp`). Upstream cleared the whole target.
