@@ -13,6 +13,7 @@ mod late;
 mod memory;
 mod net;
 mod orbis;
+mod screen;
 mod start;
 mod system;
 mod text;
@@ -114,23 +115,8 @@ extern "C" {
 /// System functions outside the Android runtime crate: the C library and OpenGL. OpenGL names are
 /// listed one by one, because PS4GL also has entries that do nothing.
 fn symbol(name: &str) -> Option<usize> {
-    const GL: &[&str] = &[
-        "glActiveTexture", "glAttachShader", "glBindAttribLocation", "glBindBuffer", "glBindFramebuffer", "glBindRenderbuffer",
-        "glBindTexture", "glBlendFunc", "glBlendFuncSeparate", "glBufferData", "glBufferSubData", "glCheckFramebufferStatus",
-        "glClear", "glClearColor", "glClearDepthf", "glClearStencil", "glColorMask", "glCompileShader", "glCompressedTexImage2D",
-        "glCompressedTexSubImage2D", "glCopyTexSubImage2D", "glStencilFunc", "glStencilMask", "glStencilOp",
-        "glCreateProgram", "glCreateShader", "glCullFace", "glDeleteBuffers", "glDeleteFramebuffers", "glDeleteProgram",
-        "glDeleteRenderbuffers", "glDeleteShader", "glDeleteTextures", "glDepthFunc", "glDepthMask", "glDisable",
-        "glDisableVertexAttribArray", "glDrawArrays", "glDrawElements", "glEnable", "glEnableVertexAttribArray", "glFramebufferRenderbuffer",
-        "glFramebufferTexture2D", "glGenBuffers", "glGenFramebuffers", "glGenRenderbuffers", "glGenTextures", "glGenerateMipmap",
-        "glGetActiveUniform", "glGetAttribLocation", "glGetError", "glGetIntegerv", "glGetProgramInfoLog", "glGetProgramiv",
-        "glGetShaderInfoLog", "glGetShaderiv", "glGetString", "glGetUniformLocation", "glLinkProgram", "glPixelStorei",
-        "glPolygonOffset", "glReadPixels", "glReleaseShaderCompiler", "glRenderbufferStorage", "glScissor", "glShaderSource",
-        "glTexImage2D", "glTexParameterf", "glTexParameterfv", "glTexParameteri", "glTexSubImage2D", "glUniform1i",
-        "glUniform4f", "glUseProgram", "glVertexAttribPointer", "glViewport",
-    ];
     bionic::symbol(name).or_else(|| {
-        if !GL.contains(&name) { return None }
+        if !name.starts_with("gl") { return None }
         let p = unsafe { gl::ps4glGetProcAddress(CString::new(name).ok()?.as_ptr()) } as usize;
         (p != 0).then_some(p)
     })
@@ -247,7 +233,16 @@ fn render_text(px: &mut [u32], lines: &[String]) {
     }
 }
 
+extern "C" fn gl_log(t: *const core::ffi::c_char) { log(&unsafe { core::ffi::CStr::from_ptr(t) }.to_string_lossy()) }
+
 fn pad_of(d: &orbis::PadData) -> Pad { Pad { buttons: d.buttons, left: d.left, right: d.right, l2: d.l2, r2: d.r2 } }
+
+/// The features Roblox needs from the graphics driver, checked right before it starts.
+fn es3() {
+    let (passed, wrong) = unsafe { gl::check_es3() };
+    log(&format!("graphics for Roblox: {passed} checks passed, {} failed", wrong.len()));
+    for w in wrong { log(&format!("graphics check failed: {w}")) }
+}
 
 /// Runs `f` on a thread with an 8 MiB stack and waits for it.
 #[cfg(feature = "no-gpu-selftest")]
@@ -268,6 +263,8 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
     use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::*};
     static FRAMES: AtomicU32 = AtomicU32::new(0);
     static X: AtomicI32 = AtomicI32::new(0);
+    /// The client gets the real OpenGL driver, with everything but the GPU behind it.
+    static REAL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     extern "C" fn color(_: f32, _: f32, _: f32, _: f32) {}
     static DRAWS: AtomicU32 = AtomicU32::new(0);
     extern "C" fn nothing() -> i32 { 0 }
@@ -294,8 +291,10 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
     android_runtime::install(Platform {
         log, sleep_us: orbis::sleep_us, width: 1920, height: 1080,
         offscreen: |_, _| 0, draw_to: |_| {},
-        swap: || { FRAMES.fetch_add(1, SeqCst); orbis::sleep_us(5000) },
+        claim: || {},
+        swap: || { if REAL.load(SeqCst) { screen::swap(); orbis::sleep_us(16000); return } FRAMES.fetch_add(1, SeqCst); orbis::sleep_us(5000) },
         symbol: |n| match n {
+            _ if REAL.load(SeqCst) => symbol(n),
             "glClearColor" => Some(color as *const () as usize),
             "glClear" | "glEnable" | "glDisable" => Some(one as *const () as usize),
             "glScissor" => Some(scissor as *const () as usize),
@@ -318,10 +317,29 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
         core::ptr::null_mut()
     }
     big_stack(compile, core::ptr::null_mut());
+    // All shaders of the client, when a file with them is there: 'V' or 'F', the text, a zero byte.
+    extern "C" fn compile_all(_: *mut u8) -> *mut u8 {
+        let Some(all) = orbis::read_all(c"/data/rostation/shaders-test.bin") else { return core::ptr::null_mut() };
+        let (mut good, mut bad, mut worst, t0) = (0, 0, 0, orbis::now_us());
+        for (i, s) in all.split_inclusive(|c| *c == 0).enumerate() {
+            let Ok(text) = core::ffi::CStr::from_bytes_with_nul(&s[1..]) else { continue };
+            let t = orbis::now_us();
+            match gl::compile_check(s[0] == b'V', text) { Ok(_) => good += 1, Err(e) => { bad += 1; log(&format!("shader {i} {}: {}", s[0] as char, e.replace('\n', " | "))) } }
+            worst = worst.max(orbis::now_us() - t);
+        }
+        log(&format!("selftest: client shaders: {good} compiled, {bad} refused, {} ms, the slowest {} ms", (orbis::now_us() - t0) / 1000, worst / 1000));
+        core::ptr::null_mut()
+    }
+    if orbis::exists(c"/data/rostation/shaders-test.bin") { big_stack(compile_all, core::ptr::null_mut()); loop { orbis::sleep_us(1_000_000) } }
     log(&format!("selftest: client library {:?}", client_test()));
+    unsafe { gl::ps4glSetLogCallback(gl_log); gl::ps4glWithoutGpu(); log(&format!("selftest: OpenGL driver {}", gl::ps4glInit(512 << 20))); }
+    screen::no_scene();
+    REAL.store(true, SeqCst);
+    es3(); // without a GPU only the errors tell something, not the colours
     start::begin();
     for _ in 0..200 { orbis::sleep_us(200_000); if start::over() { break } }
-    orbis::sleep_us(5_000_000);
+    orbis::sleep_us(20_000_000);
+    REAL.store(false, SeqCst);
     log(&format!("selftest: Roblox code: {}", start::status()));
     log(&format!("selftest: exec memory {:?}", exec_test(0x4000)));
     match start_guest() {
@@ -360,9 +378,10 @@ pub extern "C" fn main() -> i32 {
     #[cfg(feature = "no-gpu-selftest")]
     if true { selftest(&pad) }
 
-    // 512 MiB of video memory is plenty for the test scene.
-    if unsafe { gl::ps4glInit(512 << 20) } != 1 {
-        log("ps4glInit failed, see /data/ps4gl/log.txt");
+    unsafe { gl::ps4glSetLogCallback(gl_log) }
+    // The scene needs little; the rest is for the textures of Roblox.
+    if unsafe { gl::ps4glInit(1 << 30) } != 1 {
+        log("ps4glInit failed");
         loop { orbis::sleep_us(1_000_000) }
     }
     let scene = match unsafe { gl::Scene::new() } {
@@ -371,7 +390,7 @@ pub extern "C" fn main() -> i32 {
     };
     log("GPU scene ready");
     android_runtime::install(Platform {
-        log, sleep_us: orbis::sleep_us, swap: || unsafe { gl::ps4glSwapBuffers() }, symbol,
+        log, sleep_us: orbis::sleep_us, swap: screen::swap, claim: screen::claim, symbol,
         offscreen: |w, h| unsafe { gl::ps4glCreateOffscreen(w, h) as usize }, draw_to: |p| unsafe { gl::ps4glDrawTo(p as *mut _); }, width: 1920, height: 1080,
     });
 
@@ -386,6 +405,7 @@ pub extern "C" fn main() -> i32 {
     let mut client = String::from("not tested: press CIRCLE");
     let mut shaders = String::from("not tested: press SQUARE");
     loop {
+        screen::give(|| { if let Ok(p) = &pad { p.read(); } });
         let t0 = orbis::now_us();
         // Read the controller as late as possible, right before the frame that uses it.
         let sample = pad.as_ref().ok().and_then(|p| p.read());
@@ -397,6 +417,8 @@ pub extern "C" fn main() -> i32 {
         pitch = (pitch + a[1] * 0.03).clamp(-1.4, 1.4);
         dist = (dist + a[3] * 0.5).clamp(12.0, 90.0);
 
+        // The tests share OpenGL and memory with Roblox: a second copy of its library does not fit.
+        let pressed = if start::began() { 0 } else { pressed };
         if pressed & 0x8000 != 0 { // SQUARE
             if live.is_none() {
                 log("SQUARE: compiling shaders from text (if this is the last line, the compiler crashed)");
@@ -422,7 +444,7 @@ pub extern "C" fn main() -> i32 {
             frames = Frames::default();
             n = 0;
         }
-        if pressed & 0x800 != 0 { start::begin(); n = 0 } // R1
+        if pressed & 0x800 != 0 { if !start::began() { es3() } start::begin(); n = 0 } // R1
         if pressed & TRIANGLE != 0 {
             log(&format!("TRIANGLE: Android test, {}", frames.report()));
             android = match exec_test(0x4000).map_err(|e| format!("exec memory refused: {e}")).and_then(|_| {
@@ -474,7 +496,7 @@ pub extern "C" fn main() -> i32 {
             l.push(String::new());
             l.push("SQUARE: shaders compiled on the console, on and off".into());
             l.push("CIRCLE: load the Roblox client library, without starting it".into());
-            l.push("R1: start Roblox, without a picture yet".into());
+            l.push("R1: start Roblox".into());
             l.push("sticks: camera   TRIANGLE: Android library test".into());
             l.push("in the test: left stick, X changes colour, OPTIONS returns".into());
             l.push("log: /data/rostation/log.txt".into());

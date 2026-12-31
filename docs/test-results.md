@@ -86,3 +86,18 @@
 - No network in the emulator (no DNS), so nothing was asked of Roblox's servers. No sound: `AudioDevice.init` is answered with a failure.
 - The settings ("flags") are those built into the library: `settings.json` is optional.
 - Not run on the console yet.
+
+## 0.10.0 on the PS4 Pro, 2026-12-31
+
+- **The Roblox application starts on the console.** 41 calls answered, none failed; `Startup` is ready after 6.05 s and `Landing` after 6.28 s. No picture, as in the emulator.
+- The first attempt stopped while Roblox started. Most likely flexible memory: 1 MiB was left, because the checks under CIRCLE had loaded the library a second time. They are blocked now once Roblox starts.
+- Requests to users, apis and locale.roblox.com ended without an answer after about 30 s, though names are found. The cause is not known; 0.11.0 logs every connection.
+
+## 0.11.0 in the emulator, 2026-12-31
+
+- PS4GL has the OpenGL ES 3 functions the client asks for: 3D textures, arrays, cube maps with levels, uniform blocks, several colour targets, instances, fences. ETC2, ASTC and `glCopyImageSubData` are missing, and the log says so.
+- All 1166 OpenGL ES 3 shaders found in the client compile for the PS4's GPU.
+- **Roblox gets the window, compiles its shaders and shows frames.** The emulator cannot run this GPU code, so nobody has seen a picture yet. The 15 new graphics checks run on the console before Roblox starts and read their results back from the GPU.
+- Connections and TLS work here with a local test server, so the missing answers in 0.10.0 belong to the console.
+- Missing: sound, controller input for the client, the settings from Roblox's server.
+- Not run on the console yet.

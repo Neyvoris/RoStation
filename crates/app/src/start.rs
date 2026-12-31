@@ -50,9 +50,12 @@ pub fn status() -> String {
     match STATE.load(SeqCst) {
         0 => "not started: press R1".into(),
         1 => format!("{Place} is running"),
-        _ => match client::screen() { Some(n) => format!("Roblox runs, without a picture yet; its screen \"{n}\" is ready"), None => STATUS.with(|s| s.clone()) },
+        _ => match client::screen() { Some(n) => format!("Roblox runs; its screen \"{n}\" is ready"), None => STATUS.with(|s| s.clone()) },
     }
 }
+pub fn began() -> bool { STATE.load(SeqCst) != 0 }
+/// The client's code crashed or refused to start.
+pub fn broken() -> bool { STATE.load(SeqCst) == 3 }
 #[cfg(feature = "no-gpu-selftest")]
 pub fn over() -> bool { STATE.load(SeqCst) > 1 }
 fn end(state: u32, s: String) { log(&format!("Roblox code: {s}")); STATUS.with(|t| *t = s); STATE.store(state, SeqCst) }
@@ -168,7 +171,8 @@ unsafe fn java(lib: &android_loader::Library, fd: c_int, version: &core::ffi::CS
     let text = format!("JNI_OnLoad returned JNI {}.{} in {ms} ms", v >> 16, v & 0xffff);
     log(&format!("Roblox code: {text}"));
     STEP.store(CLIENT, SeqCst);
-    let s = client::start(lib, version, false)?;
+    if fd >= 0 { progress(fd, 0) }
+    let s = client::start(lib, version, true)?;
     Ok(format!("{text}; {s}"))
 }
 

@@ -7,7 +7,7 @@
 //! - `madvise(MADV_DONTNEED)` clears the pages, as Android promises, but does not give memory back.
 //! - Executable mappings are refused. Files are copied in, so changes never reach the file.
 #![allow(clashing_extern_declarations)]
-use crate::{orbis, threads::{code, fail}};
+use crate::{net::Locked, orbis, threads::{code, fail}};
 use alloc::{format, string::String};
 use core::{ffi::{c_int, c_long, c_void}, ptr, sync::atomic::{AtomicBool, Ordering::*}};
 
@@ -24,6 +24,10 @@ extern "C" {
     fn sceKernelMunmap(a: usize, n: usize) -> c_int;
     fn sceKernelMprotect(a: usize, n: usize, prot: c_int) -> c_int;
     fn sceKernelPread(fd: c_int, p: P, n: usize, at: i64) -> isize;
+    fn sceKernelPwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize;
+    fn sceKernelLseek(fd: c_int, at: i64, from: c_int) -> i64;
+    fn sceKernelClose(fd: c_int) -> c_int;
+    #[link_name = "dup"] fn k_dup(fd: c_int) -> c_int;
     fn sceKernelNanosleep(t: *const [c_long; 2], left: *mut [c_long; 2]) -> c_int;
     fn sceKernelGettimeofday(t: *mut [c_long; 2]) -> c_int;
 }
@@ -99,7 +103,8 @@ unsafe fn map(hint: usize, n: usize, prot: c_int, flags: c_int, fd: c_int, off: 
     let (keep, fixed, anon) = (flags & 0x10_0000 != 0, flags & 0x10_0010 != 0, flags & 0x20 != 0);
     if prot & 4 != 0 { return Err(EACCES) }
     if fixed && (hint == 0 || hint % PAGE != 0) || !anon && off as usize % PAGE != 0 { return Err(EINVAL) }
-    if !anon && flags & 1 != 0 && prot & 2 != 0 { return Err(ENODEV) }
+    let shared = !anon && flags & 1 != 0 && prot & 2 != 0;
+    if shared && fixed { return Err(ENODEV) }
     let _l = lock();
     if fixed {
         if keep && parts(hint, hint + n, |_, _, _| Ok(()))? != 0 { return Err(EEXIST) }
@@ -117,9 +122,26 @@ unsafe fn map(hint: usize, n: usize, prot: c_int, flags: c_int, fd: c_int, off: 
             got += r as usize;
         }
     }
+    if shared { SHARED.with(|s| s.push(Shared { at: p, n, fd: k_dup(fd), off })) }
     if prot & 2 == 0 { protect(p, n, prot)? }
     Ok(p)
 }
+/// Shared writable mappings of files: SQLite keeps its index of the write-ahead log in one. A mapping
+/// here is a copy, written to the file by `msync` and `munmap`. That is enough because no other
+/// program opens these files, and SQLite maps each part of a file once per process.
+struct Shared { at: usize, n: usize, fd: c_int, off: i64 }
+static SHARED: Locked<alloc::vec::Vec<Shared>> = Locked::new(alloc::vec::Vec::new());
+unsafe fn write_back(a: usize, n: usize, last: bool) {
+    let mine = SHARED.with(|s| { let mut v = alloc::vec::Vec::new(); s.retain(|m| { let hit = m.at < a + n && a < m.at + m.n; if hit { v.push(Shared { ..*m }) } !(hit && last) }); v });
+    for m in mine {
+        // The file keeps its length: Linux does not write what lies beyond the end either.
+        let end = sceKernelLseek(m.fd, 0, 2);
+        let n = (m.n as i64).min(end - m.off);
+        if n > 0 { sceKernelPwrite(m.fd, m.at as *const c_void, n as usize, m.off); }
+        if last { sceKernelClose(m.fd); }
+    }
+}
+unsafe extern "C" fn msync(a: usize, n: usize, _f: c_int) -> c_int { write_back(a, n, false); 0 }
 /// Failures go to the log, since the client's own message rarely says what it asked for.
 fn say(what: &str, a: usize, n: usize, prot: c_int, e: c_int) { orbis::log(&format!("Android code: {what}({a:#x}, {n:#x}, protection {prot}) failed with {e}")) }
 
@@ -128,6 +150,7 @@ unsafe extern "C" fn mmap(a: usize, n: usize, prot: c_int, flags: c_int, fd: c_i
 }
 unsafe extern "C" fn munmap(a: usize, n: usize) -> c_int {
     if a % PAGE != 0 { say("munmap", a, n, 0, EINVAL); return fail(EINVAL) }
+    write_back(a, n, true);
     match round(n).and_then(|n| { let _l = lock(); drop_range(a, n) }) { Ok(()) => 0, Err(e) => { say("munmap", a, n, 0, e); fail(e) } }
 }
 unsafe extern "C" fn mprotect(a: usize, n: usize, prot: c_int) -> c_int {
@@ -195,7 +218,7 @@ pub fn now_tv() -> [c_long; 2] { let mut t = [0; 2]; unsafe { sceKernelGettimeof
 pub fn symbol(name: &str) -> Option<usize> {
     crate::bionic::table! { name;
         "mmap" => mmap, "munmap" => munmap, "mprotect" => mprotect, "madvise" => madvise, "mremap" => mremap,
-        "mlock" => nothing_to_do, "msync" => nothing_to_do,
+        "mlock" => nothing_to_do, "msync" => msync,
         "sysconf" => sysconf, "nanosleep" => nanosleep, "gettimeofday" => gettimeofday,
     }
 }

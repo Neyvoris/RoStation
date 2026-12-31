@@ -9,6 +9,10 @@ macro_rules! gl { ($(fn $n:ident($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {
 gl! {
     fn ps4glInit(pool: usize) -> i32;
     fn ps4glSwapBuffers();
+    fn ps4glResetState();
+    fn ps4glWithoutGpu();
+    fn ps4glGrab(bgr: *mut u8);
+    fn ps4glSetLogCallback(f: extern "C" fn(*const c_char));
     fn ps4glGetProcAddress(n: *const c_char) -> *mut c_void;
     fn glGetError() -> u32;
     fn glViewport(x: i32, y: i32, w: i32, h: i32);
@@ -62,6 +66,24 @@ gl! {
     fn glFramebufferRenderbuffer(t: u32, a: u32, k: u32, r: u32);
     fn glCheckFramebufferStatus(t: u32) -> u32;
     fn glDeleteTextures(n: i32, t: *const u32);
+    fn glGetString(n: u32) -> *const c_char;
+    fn glTexStorage2D(t: u32, levels: i32, f: u32, w: i32, h: i32);
+    fn glTexStorage3D(t: u32, levels: i32, f: u32, w: i32, h: i32, d: i32);
+    fn glTexSubImage3D(t: u32, l: i32, x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, f: u32, ty: u32, p: *const c_void);
+    fn glGenerateMipmap(t: u32);
+    fn glFramebufferTextureLayer(t: u32, a: u32, x: u32, l: i32, layer: i32);
+    fn glDrawBuffers(n: i32, b: *const u32);
+    fn glReadBuffer(b: u32);
+    fn glClearBufferfv(b: u32, i: i32, v: *const f32);
+    fn glDrawArraysInstanced(m: u32, f: i32, n: i32, k: i32);
+    fn glBindBufferRange(t: u32, i: u32, b: u32, at: isize, n: isize);
+    fn glGetUniformBlockIndex(p: u32, n: *const c_char) -> u32;
+    fn glUniformBlockBinding(p: u32, i: u32, b: u32);
+    fn glMapBufferRange(t: u32, at: isize, n: isize, f: u32) -> *mut c_void;
+    fn glUnmapBuffer(t: u32) -> u8;
+    fn glFenceSync(c: u32, f: u32) -> *mut c_void;
+    fn glClientWaitSync(s: *mut c_void, f: u32, t: u64) -> u32;
+    fn glDeleteSync(s: *mut c_void);
     fn glDeleteBuffers(n: i32, t: *const u32);
     fn glDeleteProgram(p: u32);
     fn glScissor(x: i32, y: i32, w: i32, h: i32);
@@ -427,4 +449,216 @@ pub unsafe fn check() -> Result<usize, String> {
     glDeleteBuffers(1, &vb);
     glDeleteProgram(program);
     result.map(|_| n)
+}
+
+/// The OpenGL ES 3 features that Roblox uses and RoStation's own scene does not. Every result is
+/// read back from the GPU. A wrong one does not stop the others: one run should tell everything.
+/// # Safety
+/// Same thread as the scene.
+pub unsafe fn check_es3() -> (usize, alloc::vec::Vec<String>) {
+    use alloc::{format, string::ToString, vec, vec::Vec};
+    type C = [u8; 4];
+    const FB: u32 = 0x8D40;
+    const N: i32 = 32;
+    const CUBE: u32 = 0x8513;
+    const VOLUME: u32 = 0x806F;
+    const LAYERS: u32 = 0x8C1A;
+    const R: C = [255, 0, 0, 255];
+    const G: C = [0, 255, 0, 255];
+    const B: C = [0, 0, 255, 255];
+    const W: C = [255; 4];
+    const K: C = [0, 0, 0, 255];
+    const VS: &core::ffi::CStr = c"#version 300 es\nin vec2 a_pos;\nout vec2 uv;\nvoid main() { uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }\n";
+    let (mut passed, mut wrong) = (0, Vec::new());
+    let vb = buffer(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+    let (mut fb, mut made) = (0, Vec::new());
+    glGenFramebuffers(1, &mut fb);
+    for c in [0x0B71, 0x0BE2, 0x0B44, 0x0C11, 0x0B90] { glDisable(c) }
+    glColorMask(1, 1, 1, 1);
+    glActiveTexture(0x84C0);
+    let mut new = |kind: u32, nearest_mips: bool| {
+        let mut t = 0;
+        glGenTextures(1, &mut t);
+        glBindTexture(kind, t);
+        for (k, v) in [(0x2801, if nearest_mips { 0x2700 } else { 0x2600 }), (0x2800, 0x2600), (0x2802, 0x812F), (0x2803, 0x812F), (0x8072, 0x812F)] { glTexParameteri(kind, k, v) }
+        made.push(t);
+        t
+    };
+    let target = new(TEX2D, false);
+    glTexStorage2D(TEX2D, 1, 0x8058, N, N);
+    glBindFramebuffer(FB, fb);
+    glFramebufferTexture2D(FB, 0x8CE0, TEX2D, target, 0);
+    let read = |x, y| -> C { let mut p = [0u8; 4]; glReadPixels(x, y, 1, 1, RGBA, 0x1401, p.as_mut_ptr().cast()); p };
+    let flat = |c: C, n: usize| -> Vec<C> { vec![c; n] };
+    macro_rules! want { ($name:expr, $got:expr, $right:expr) => {{
+        let (got, right) = ($got, $right);
+        let e = glGetError();
+        if got == right && e == 0 { passed += 1 } else { wrong.push(format!("{}: {got:?} instead of {right:?}, OpenGL error {e:#x}", $name)) }
+    }} }
+    // Draws the whole target with a fragment shader.
+    let draw = |p: u32| {
+        glUseProgram(p);
+        glViewport(0, 0, N, N);
+        glBindBuffer(ARRAY, vb);
+        attribs(p, 8, &[(c"a_pos", 2, 0)]);
+        glDrawArrays(4, 0, 3);
+    };
+    macro_rules! shade { ($name:expr, $src:expr, $with:expr, $run:expr) => { match program_from_text($with, $src) {
+        Ok(p) => { #[allow(unused_mut)] let mut run = $run; run(p); glDeleteProgram(p) }
+        Err(e) => wrong.push(format!("{}: {e}", $name)),
+    } } }
+    glGetError();
+
+    crate::orbis::log("graphics step: uniform blocks");
+    shade!("uniform blocks", c"#version 300 es\nprecision highp float;\nlayout(std140) uniform One { vec4 pad; vec4 a[2]; };\nlayout(std140) uniform Two { vec4 b; };\nuniform vec4 c;\nin vec2 uv;\nout vec4 o;\nvoid main() { o = a[1] + b + c; }\n", VS, |p| {
+        let mut data = [0f32; 80];
+        data[8] = 1.0; // One.a[1].r
+        data[64 + 1] = 1.0; // Two.b.g, 256 bytes further
+        let ub = buffer(&data);
+        glBindBufferRange(0x8A11, 3, ub, 0, 48);
+        glBindBufferRange(0x8A11, 5, ub, 256, 16);
+        glUniformBlockBinding(p, glGetUniformBlockIndex(p, c"One".as_ptr()), 3);
+        glUniformBlockBinding(p, glGetUniformBlockIndex(p, c"Two".as_ptr()), 5);
+        glUseProgram(p);
+        glUniform4f(glGetUniformLocation(p, c"c".as_ptr()), 0.0, 0.0, 0.0, 1.0);
+        draw(p);
+        want!("uniform blocks", read(9, 9), [255, 255, 0, 255]);
+        // New values through a mapping, after a draw that used the old ones.
+        glBindBuffer(0x8A11, ub);
+        let m: *mut f32 = glMapBufferRange(0x8A11, 0, 48, 2).cast();
+        if !m.is_null() { *m.add(8) = 0.0; *m.add(10) = 1.0; }
+        glUnmapBuffer(0x8A11);
+        glBindBufferRange(0x8A11, 3, ub, 0, 48);
+        draw(p);
+        want!("a mapped uniform block", read(9, 9), [0, 255, 255, 255]);
+        glBindBuffer(0x8A11, 0);
+        glDeleteBuffers(1, &ub);
+    });
+
+    crate::orbis::log("graphics step: mip levels");
+    new(TEX2D, true);
+    glTexStorage2D(TEX2D, 5, 0x8058, 16, 12);
+    let colors = [R, G, B, W, [255, 255, 0, 255]];
+    for (l, c) in colors.iter().enumerate() {
+        let (w, h) = ((16 >> l).max(1), (12 >> l).max(1));
+        glTexSubImage2D(TEX2D, l as i32, 0, 0, w, h, RGBA, 0x1401, flat(*c, (w * h) as usize).as_ptr().cast());
+    }
+    const LOD: &core::ffi::CStr = c"#version 300 es\nprecision highp float;\nuniform sampler2D t;\nuniform float l;\nin vec2 uv;\nout vec4 o;\nvoid main() { o = textureLod(t, uv, l); }\n";
+    shade!("mip levels", LOD, VS, |p| {
+        let got: Vec<C> = (0..5).map(|l| { glUseProgram(p); glUniform1f(glGetUniformLocation(p, c"l".as_ptr()), l as f32); draw(p); read(20, 20) }).collect();
+        want!("mip levels", got, colors.to_vec());
+        let auto = new(TEX2D, true);
+        glTexStorage2D(TEX2D, 5, 0x8058, 16, 16);
+        let half: Vec<C> = (0..256).map(|i| if i % 16 < 8 { R } else { G }).collect();
+        glTexSubImage2D(TEX2D, 0, 0, 0, 16, 16, RGBA, 0x1401, half.as_ptr().cast());
+        glGenerateMipmap(TEX2D);
+        glBindTexture(TEX2D, auto);
+        glUniform1f(glGetUniformLocation(p, c"l".as_ptr()), 3.0);
+        draw(p);
+        want!("glGenerateMipmap", [read(4, 4), read(28, 28)], [R, G]);
+    });
+
+    crate::orbis::log("graphics step: cube map");
+    new(CUBE, true);
+    glTexStorage2D(CUBE, 3, 0x8058, 4, 4);
+    let sides = [R, G, B, W, [255, 255, 0, 255], [0, 255, 255, 255]];
+    for l in 0..3 { for (f, c) in sides.iter().enumerate() {
+        let c = if l == 1 { sides[5 - f] } else { *c };
+        glTexSubImage2D(0x8515 + f as u32, l, 0, 0, 4 >> l, 4 >> l, RGBA, 0x1401, flat(c, 16).as_ptr().cast())
+    } }
+    shade!("cube map", c"#version 300 es\nprecision highp float;\nuniform samplerCube t;\nuniform vec4 d;\nin vec2 uv;\nout vec4 o;\nvoid main() { o = textureLod(t, d.xyz, d.w); }\n", VS, |p| {
+        for l in 0..2 {
+            let got: Vec<C> = (0..6).map(|f| {
+                let mut d = [0.1, 0.2, 0.1, l as f32];
+                d[f / 2] = if f % 2 == 0 { 1.0 } else { -1.0 };
+                glUseProgram(p);
+                glUniform4f(glGetUniformLocation(p, c"d".as_ptr()), d[0], d[1], d[2], d[3]);
+                draw(p);
+                read(3, 3)
+            }).collect();
+            let mut right = sides.to_vec();
+            if l == 1 { right.reverse() }
+            want!(format!("cube map, level {l}"), got, right);
+        }
+    });
+
+    crate::orbis::log("graphics step: 3D texture and texture array");
+    for (kind, name, src) in [
+        (VOLUME, "3D texture", c"#version 300 es\nprecision highp float;\nuniform highp sampler3D t;\nuniform vec4 d;\nin vec2 uv;\nout vec4 o;\nvoid main() { o = textureLod(t, vec3(uv, (d.x + 0.5) / d.y), d.z); }\n"),
+        (LAYERS, "texture array", c"#version 300 es\nprecision highp float;\nuniform highp sampler2DArray t;\nuniform vec4 d;\nin vec2 uv;\nout vec4 o;\nvoid main() { o = textureLod(t, vec3(uv, d.x), d.z); }\n"),
+    ] {
+        new(kind, true);
+        glTexStorage3D(kind, 2, 0x8058, 8, 4, 4);
+        let px: Vec<C> = (0..128).map(|i| sides[i / 32]).collect();
+        glTexSubImage3D(kind, 0, 0, 0, 0, 8, 4, 4, RGBA, 0x1401, px.as_ptr().cast());
+        let small = if kind == VOLUME { 2 } else { 4 };
+        let px: Vec<C> = (0..8 * small as usize).map(|i| sides[5 - i / 8]).collect();
+        glTexSubImage3D(kind, 1, 0, 0, 0, 4, 2, small, RGBA, 0x1401, px.as_ptr().cast());
+        shade!(name, src, VS, |p| {
+            let mut one = |z: i32, n: i32, l: i32| { glUseProgram(p); glUniform4f(glGetUniformLocation(p, c"d".as_ptr()), z as f32, n as f32, l as f32, 0.0); draw(p); read(20, 9) };
+            let got: Vec<C> = (0..4).map(|z| one(z, 4, 0)).collect();
+            let low: Vec<C> = (0..small).map(|z| one(z, small, 1)).collect();
+            want!(name, got, sides[..4].to_vec());
+            want!(format!("{name}, level 1"), low, (0..small as usize).map(|z| sides[5 - z]).collect::<Vec<C>>());
+        });
+    }
+
+    crate::orbis::log("graphics step: drawing into levels and layers");
+    let layers = new(LAYERS, true);
+    glTexStorage3D(LAYERS, 2, 0x8058, 16, 16, 3);
+    let one = |attach: &dyn Fn(), c: [f32; 4]| { attach(); glClearColor(c[0], c[1], c[2], c[3]); glClear(0x4000) };
+    let to = |l, z| glFramebufferTextureLayer(FB, 0x8CE0, layers, l, z);
+    one(&|| to(0, 0), [0.0, 0.0, 0.0, 1.0]);
+    one(&|| to(0, 2), [1.0, 0.0, 0.0, 1.0]);
+    one(&|| to(1, 1), [0.0, 1.0, 0.0, 1.0]);
+    let got = [(0, 0), (0, 2), (1, 1)].map(|(l, z)| { to(l, z); read(3, 3) });
+    want!("drawing into levels and layers", got, [K, R, G]);
+
+    crate::orbis::log("graphics step: several colour targets");
+    let two = [new(TEX2D, false), new(TEX2D, false)];
+    for t in two { glBindTexture(TEX2D, t); glTexStorage2D(TEX2D, 1, 0x8058, N, N) }
+    for (i, t) in two.iter().enumerate() { glFramebufferTexture2D(FB, 0x8CE0 + i as u32, TEX2D, *t, 0) }
+    glDrawBuffers(2, [0x8CE0, 0x8CE1].as_ptr());
+    glClearBufferfv(0x1800, 1, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+    glReadBuffer(0x8CE1);
+    want!("glClearBufferfv", (glCheckFramebufferStatus(FB), read(3, 3)), (0x8CD5, B));
+    shade!("several colour targets", c"#version 300 es\nprecision highp float;\nin vec2 uv;\nlayout(location = 0) out vec4 a;\nlayout(location = 1) out vec4 b;\nvoid main() { a = vec4(1, 0, 0, 1); b = vec4(0, 1, 0, 1); }\n", VS, |p| {
+        draw(p);
+        let second = read(3, 3);
+        glReadBuffer(0x8CE0);
+        want!("several colour targets", [read(3, 3), second], [R, G]);
+    });
+    glReadBuffer(0x8CE0);
+    glFramebufferTexture2D(FB, 0x8CE1, TEX2D, 0, 0);
+    glDrawBuffers(1, [0x8CE0].as_ptr());
+    glFramebufferTexture2D(FB, 0x8CE0, TEX2D, target, 0);
+
+    crate::orbis::log("graphics step: instances");
+    shade!("instances", c"#version 300 es\nprecision highp float;\nin vec4 c;\nout vec4 o;\nvoid main() { o = c; }\n",
+        c"#version 300 es\nin vec2 a_pos;\nlayout(std140) uniform Each { vec4 a_c[3]; };\nout vec4 c;\nvoid main() { c = a_c[gl_InstanceID]; gl_Position = vec4((a_pos.x * 0.5 + 0.5) * 0.5 - 1.0 + float(gl_InstanceID) * 0.5, a_pos.y, 0.0, 1.0); }\n", |p| {
+        glClearColor(0.0, 0.0, 0.0, 1.0);
+        glClear(0x4000);
+        glUseProgram(p);
+        let quad = buffer(&[-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0]);
+        attribs(p, 8, &[(c"a_pos", 2, 0)]);
+        let each = buffer(&[1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0]);
+        glBindBufferRange(0x8A11, 0, each, 0, 48);
+        glDrawArraysInstanced(5, 0, 4, 3);
+        want!("instances", [read(4, 9), read(12, 9), read(20, 9), read(28, 9)], [R, G, B, K]);
+        glDeleteBuffers(2, [quad, each].as_ptr());
+    });
+
+    crate::orbis::log("graphics step: fence");
+    let f = glFenceSync(0x9117, 0);
+    want!("fence", { let r = glClientWaitSync(f, 1, 1_000_000_000); (r == 0x911A || r == 0x911C, read(3, 3)) }, (true, R));
+    glDeleteSync(f);
+    let version = core::ffi::CStr::from_ptr(glGetString(0x1F02)).to_string_lossy().to_string();
+    if !version.contains("OpenGL ES 3") { wrong.push(version) }
+    glBindFramebuffer(FB, 0);
+    for k in [TEX2D, CUBE, VOLUME, LAYERS] { glBindTexture(k, 0) }
+    glDeleteFramebuffers(1, &fb);
+    glDeleteTextures(made.len() as i32, made.as_ptr());
+    glDeleteBuffers(1, &vb);
+    glUseProgram(0);
+    (passed, wrong)
 }

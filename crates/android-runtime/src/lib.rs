@@ -21,6 +21,8 @@ pub struct Platform {
     pub offscreen: fn(i32, i32) -> usize,
     /// Drawing goes to this picture now, 0 is the screen.
     pub draw_to: fn(usize),
+    /// The calling thread is about to draw on the screen.
+    pub claim: fn(),
     /// libc, GLES and other platform symbols.
     pub symbol: fn(&str) -> Option<usize>,
     pub width: i32,
@@ -145,16 +147,16 @@ unsafe extern "C" fn egl_config_attrib(_d: *mut c_void, _c: *mut c_void, a: i32,
         0x3031 | 0x3032 => 0,   // SAMPLES, SAMPLE_BUFFERS
         0x302E => 1,            // NATIVE_VISUAL_ID: RGBA_8888
         0x3033 => 5,            // SURFACE_TYPE: window, pbuffer
-        0x3040 => 4,            // RENDERABLE_TYPE: ES2
+        0x3040 => 0x44,         // RENDERABLE_TYPE: ES2, ES3
         _ => { EGL_ERROR.store(EGL_BAD_ATTRIBUTE, Relaxed); return 0 }
     };
     1
 }
 extern "C" fn egl_create_surface(_d: *mut c_void, _c: *mut c_void, _w: *mut c_void, _a: *const i32) -> *mut c_void { ONE }
 unsafe extern "C" fn egl_create_context(_d: *mut c_void, _c: *mut c_void, _s: *mut c_void, mut a: *const i32) -> *mut c_void {
-    // Only ES 2 exists on this platform: refuse a newer context instead of pretending.
+    // ES 2 and 3.0 exist on this platform: refuse a newer context instead of pretending.
     while !a.is_null() && *a != 0x3038 {
-        if *a == 0x3098 && *a.add(1) != 2 { EGL_ERROR.store(EGL_BAD_ATTRIBUTE, Relaxed); return ptr::null_mut() }
+        if *a == 0x3098 && !(2..=3).contains(&*a.add(1)) || *a == 0x30FB && *a.add(1) != 0 { EGL_ERROR.store(EGL_BAD_ATTRIBUTE, Relaxed); return ptr::null_mut() }
         a = a.add(2);
     }
     ONE
@@ -175,6 +177,7 @@ unsafe extern "C" fn egl_create_pbuffer(_d: *mut c_void, _c: *mut c_void, mut a:
 }
 unsafe extern "C" fn egl_make_current(_d: *mut c_void, draw: *mut c_void, _read: *mut c_void, c: *mut c_void) -> u32 {
     CONTEXT.store(c, Release);
+    if draw == ONE { (platform().claim)() }
     if !draw.is_null() && SURFACE.swap(draw, AcqRel) != draw { (platform().draw_to)(if draw == ONE { 0 } else { (*draw.cast::<Pbuffer>()).picture }) }
     1
 }
@@ -192,7 +195,10 @@ extern "C" fn egl_swap_interval(_d: *mut c_void, i: i32) -> u32 { (i == 1) as u3
 extern "C" fn egl_two(_d: *mut c_void, _x: *mut c_void) -> u32 { 1 }
 extern "C" fn egl_terminate(_d: *mut c_void) -> u32 { 1 }
 extern "C" fn egl_error() -> i32 { EGL_ERROR.swap(0x3000, Relaxed) }
-unsafe extern "C" fn egl_proc(name: *const c_char) -> usize { resolve(&cstr(name)).unwrap_or(0) }
+unsafe extern "C" fn egl_proc(name: *const c_char) -> usize {
+    let n = cstr(name);
+    resolve(&n).unwrap_or_else(|| { (platform().log)(&alloc::format!("eglGetProcAddress: {n} is not here")); 0 })
+}
 
 pub(crate) fn sleep_us(us: u32) { (platform().sleep_us)(us) }
 

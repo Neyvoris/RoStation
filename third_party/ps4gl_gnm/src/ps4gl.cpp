@@ -68,6 +68,7 @@ static const int SCREEN_W = 1920, SCREEN_H = 1080;
 // Устройство: VideoOut, прямая память, буфер команд, показ кадра
 // =====================================================================
 static int s_video = -1;
+static bool s_noGpu;									// RoStation: проверка без видеокарты (эмулятор): команды пишутся, но не отправляются
 static OrbisKernelEqueue s_flipQueue;
 static uint8_t *s_pool, *s_poolEnd;					// прямая память видеокарты (пул)
 static uint32_t *s_fb[3];								// кадры на экран (BGRA, линейные): тройная буферизация
@@ -76,7 +77,7 @@ static int s_flipsPending;								// отправлено на показ, но 
 static uint32_t s_ctxShadow[0x400];
 static uint8_t s_ctxValid[0x400];
 static uint32_t *s_dcb[2];								// буферы команд
-static const size_t DCB_BYTES = 4u << 20;
+static const size_t DCB_BYTES = 16u << 20;
 static uint32_t *s_cmd;									// куда пишем команды текущего кадра
 static uint32_t *s_cmdStart;							// начало ещё не отправленной части кадра
 static int s_back;										// какой кадр сейчас рисуем
@@ -164,8 +165,9 @@ static void *StencilOf( void *depth, size_t bytes, bool make )
 	s_stencils[depth] = { m, bytes };
 	return m;
 }
-static uint32_t s_stFunc = 0x0207, s_stRead = 0xFF, s_stWrite = 0xFF, s_stOps[3] = { 0x1E00, 0x1E00, 0x1E00 };
-static int s_stRef, s_clearStencil;
+struct StencilFace { uint32_t func = 0x0207, read = 0xFF, write = 0xFF, ops[3] = { 0x1E00, 0x1E00, 0x1E00 }; int ref = 0; };
+static StencilFace s_st[2];								// лицевая сторона, обратная
+static int s_clearStencil;
 
 static void *PoolAlloc( size_t bytes, size_t align ) { return GpuAlloc( bytes, align ); }
 
@@ -315,7 +317,7 @@ void ps4glSwapBuffers( void )
 	__sync_synchronize();
 	void *addrs[1] = { s_cmdStart };
 	uint32_t sizes[1] = { (uint32_t)( ( s_cmd - s_cmdStart ) * 4 ) };
-	int rs = sceGnmSubmitAndFlipCommandBuffers( 1, addrs, sizes, NULL, NULL, s_video, s_fbIdx, ORBIS_VIDEO_OUT_FLIP_VSYNC, s_frame );
+	int rs = s_noGpu ? 0 : sceGnmSubmitAndFlipCommandBuffers( 1, addrs, sizes, NULL, NULL, s_video, s_fbIdx, ORBIS_VIDEO_OUT_FLIP_VSYNC, s_frame );
 	sceGnmSubmitDone();
 	if ( rs != 0 )
 	{
@@ -324,7 +326,7 @@ void ps4glSwapBuffers( void )
 	}
 	// внахлёст: пока видеокарта рисует этот кадр, процессор считает следующий —
 	// ждём показа только предыдущего (в очереди на показ не больше одного кадра)
-	s_flipsPending++;
+	if ( !s_noGpu ) s_flipsPending++;
 	while ( s_flipsPending > 1 )
 	{
 		OrbisKernelEvent ev;
@@ -372,6 +374,8 @@ static void BufferBeforeWrite( Buffer *b )
 		BufferRealloc( b, b->size, true );
 }
 static GLuint s_boundBuffer[8];
+struct UniformRange { GLuint buffer; size_t offset, size; };		// size 0 — до конца буфера
+static UniformRange s_uniformBuffers[64];
 static bool BufferTargetOk( GLenum target )
 {
 	switch ( target )
@@ -409,7 +413,7 @@ static int CapSlot( GLenum cap ) { return (int)( cap & 63 ); }
 // Шейдеры и программы: .sb из tools/shadersbC.py (разбор как в tools/sbformat.py)
 // =====================================================================
 struct UniformElem { std::string name; int off; int size; int count; int glType = 0; };
-struct SamplerDecl { std::string name; int index; int glType = 0; };
+struct SamplerDecl { std::string name; int index; int glType = 0; int binding = 0; };	// binding — место в таблице ресурсов
 struct Shader
 {
 	GLenum type = 0;
@@ -423,6 +427,7 @@ struct Shader
 	int cbSize = 0;
 	std::vector<UniformElem> elems;
 	std::vector<SamplerDecl> samplers;
+	std::vector<RsBlock> blocks;	// блоки констант (glBindBufferRange)
 	std::vector<std::string> ins, outs;	// у VS outs — без gl_Position
 	// RoStation: шейдер собран из текста прямо на консоли (glCompileShader)
 	std::string source, log;
@@ -431,7 +436,7 @@ struct Shader
 };
 static std::map<GLuint, Shader *> s_shaders;
 
-struct ProgUniform { std::string name; int vsOff, psOff, size; int sampler; int glType = 0, count = 1; };	// sampler >= 0 — номер текстуры PS
+struct ProgUniform { std::string name; int vsOff, psOff, size; int sampler; int glType = 0, count = 1; int samplerVs = -1; };	// sampler >= 0 — номер текстуры PS
 struct Program
 {
 	GLuint vs = 0, ps = 0;
@@ -443,7 +448,9 @@ struct Program
 	int nPsInputs = 0;
 	std::vector<ProgUniform> uniforms;
 	std::vector<uint8_t> vsCB, psCB;			// «тень» буферов констант (копируется в кадр при рисовании)
-	int samplerUnit[16];
+	int samplerUnit[16], samplerUnitVs[16];
+	struct Block { std::string name; int size, slot; bool inVs, inPs; };
+	std::vector<Block> blocks;					// slot — точка привязки из glUniformBlockBinding
 };
 static std::map<GLuint, Program *> s_programs;
 static GLuint s_curProgram;
@@ -538,6 +545,7 @@ static bool LinkProgram( GLuint id, Program *p )
 {
 	p->linked = false;
 	p->uniforms.clear();
+	p->blocks.clear();
 	Shader *vs = s_shaders.count( p->vs ) ? s_shaders[p->vs] : NULL;
 	Shader *ps = s_shaders.count( p->ps ) ? s_shaders[p->ps] : NULL;
 	if ( !vs || !ps || !vs->valid || !ps->valid ) return false;
@@ -577,9 +585,25 @@ static bool LinkProgram( GLuint id, Program *p )
 		ProgUniform u = { sd.name, -1, -1, 0, sd.index, sd.glType, 1 };
 		p->uniforms.push_back( u );
 	}
+	for ( const Shader *one : { vs, ps } )
+		for ( auto &b : one->blocks )
+		{
+			Program::Block *at = NULL;
+			for ( auto &k : p->blocks ) if ( k.name == b.name ) at = &k;
+			if ( !at ) { p->blocks.push_back( { b.name, b.size, 0, false, false } ); at = &p->blocks.back(); }
+			if ( b.size > at->size ) at->size = b.size;
+			( one == vs ? at->inVs : at->inPs ) = true;
+		}
+	for ( auto &sd : vs->samplers )
+	{
+		bool shared = false;
+		for ( auto &u : p->uniforms ) if ( u.name == sd.name ) { u.samplerVs = sd.index; shared = true; }
+		if ( !shared ) p->uniforms.push_back( { sd.name, -1, -1, 0, -1, sd.glType, 1, sd.index } );
+	}
 	p->vsCB.assign( vs->cbSize > 0 ? vs->cbSize : 16, 0 );
 	p->psCB.assign( ps->cbSize > 0 ? ps->cbSize : 16, 0 );
-	for ( int i = 0; i < 16; i++ ) p->samplerUnit[i] = i;
+	// до первого glUniform1i все сэмплеры читают слот 0; готовые шейдеры PS4GL — каждый свой
+	for ( int i = 0; i < 16; i++ ) p->samplerUnit[i] = p->samplerUnitVs[i] = ps->tableReg < 0 ? i : 0;
 	p->linked = true;
 	return true;
 }
@@ -595,9 +619,10 @@ static void UniformWrite( GLint loc, const void *data, size_t bytes, bool scalar
 	size_t i = (size_t)loc >> 10, idx = (size_t)loc & 1023;
 	if ( i >= p->uniforms.size() ) { GlError( GL_INVALID_OPERATION ); return; }
 	ProgUniform &u = p->uniforms[i];
-	if ( u.sampler >= 0 )
+	if ( u.sampler >= 0 || u.samplerVs >= 0 )
 	{
-		if ( scalarInt && u.sampler < 16 ) p->samplerUnit[u.sampler] = ival;
+		if ( scalarInt && u.sampler >= 0 && u.sampler < 16 ) p->samplerUnit[u.sampler] = ival;
+		if ( scalarInt && u.samplerVs >= 0 && u.samplerVs < 16 ) p->samplerUnitVs[u.samplerVs] = ival;
 		return;
 	}
 	auto put = [&]( std::vector<uint8_t> &cb, int off ) {
@@ -647,8 +672,30 @@ static void FlushCaches()
 	*s_cmd++ = 0xFFFFFFFFu; *s_cmd++ = 0; *s_cmd++ = 10;
 }
 
+// Одна отправка — не больше 4 МБ команд (поле длины 20 бит): длинный кадр уходит частями.
+static void ContinueFrame()
+{
+	// продолжение кадра — новая отправка: состояние видеокарты задаём заново, как в начале кадра
+	s_cmdStart = s_cmd;
+	s_cmd += sceGnmDrawInitDefaultHardwareState350( s_cmd, 256 );
+	memset( s_ctxValid, 0, sizeof( s_ctxValid ) );
+	s_fbChanged = true;
+}
+static void SubmitPart()
+{
+	if ( s_cmd == s_cmdStart ) return;
+	FlushCaches();
+	__sync_synchronize();
+	void *addrs[1] = { s_cmdStart };
+	uint32_t sizes[1] = { (uint32_t)( ( s_cmd - s_cmdStart ) * 4 ) };
+	const int rs = s_noGpu ? 0 : sceGnmSubmitCommandBuffers( 1, addrs, sizes, NULL, NULL );
+	static int s_said;
+	if ( rs != 0 && s_said++ < 5 ) ps4glLog( "ps4gl: submitting a part of a frame failed: %x", rs );
+	ContinueFrame();
+}
 static bool CmdRoom( size_t dwords )
 {
+	if ( (size_t)( s_cmd - s_cmdStart ) + dwords > ( 3u << 20 ) / 4 ) SubmitPart();
 	if ( (size_t)( s_cmd - s_dcb[s_back] ) + dwords + 1024 < DCB_BYTES / 4 ) return true;
 	static int s_said;
 	if ( s_said++ < 5 ) ps4glLog( "ps4gl: command buffer is full, draw skipped" );
@@ -658,6 +705,8 @@ static bool CmdRoom( size_t dwords )
 
 // Отправить всё нарисованное видеокарте и дождаться конца работы, не показывая кадр.
 // Обычно команды копятся до ps4glSwapBuffers, но процессору иногда нужен готовый результат.
+// Ограждения glFenceSync: номер по порядку и кадр, в котором поставлено.
+static uint64_t s_fenceLast, s_fenceDone;
 static volatile uint32_t *s_waitLabel;
 static uint32_t s_waitValue;
 static bool SubmitAndWait()
@@ -680,17 +729,14 @@ static bool SubmitAndWait()
 	__sync_synchronize();
 	void *addrs[1] = { s_cmdStart };
 	uint32_t sizes[1] = { (uint32_t)( ( s_cmd - s_cmdStart ) * 4 ) };
-	int rs = sceGnmSubmitCommandBuffers( 1, addrs, sizes, NULL, NULL );
+	int rs = s_noGpu ? 0 : sceGnmSubmitCommandBuffers( 1, addrs, sizes, NULL, NULL );
+	if ( s_noGpu ) *s_waitLabel = value;
 	if ( rs != 0 )
 	{
 		ps4glLog( "ps4gl: submit before reading failed: %x", rs );
 		return false;
 	}
-	// продолжение кадра — новая отправка: состояние видеокарты задаём заново, как в начале кадра
-	s_cmdStart = s_cmd;
-	s_cmd += sceGnmDrawInitDefaultHardwareState350( s_cmd, 256 );
-	memset( s_ctxValid, 0, sizeof( s_ctxValid ) );
-	s_fbChanged = true;
+	ContinueFrame();
 	for ( int waited = 0; *s_waitLabel != value; waited++ )
 	{
 		if ( waited > 20000 )									// больше двух секунд: видеокарта зависла
@@ -700,6 +746,7 @@ static bool SubmitAndWait()
 		}
 		sceKernelUsleep( 100 );
 	}
+	s_fenceDone = s_fenceLast;									// всё, что было до этого места, выполнено
 	return true;
 }
 
@@ -724,9 +771,14 @@ static void *Upload( const void *src, size_t bytes, size_t align = 256 )
 }
 
 // ---- текстуры: раскладка «линейная» (индекс 8) ----
+// RoStation: четыре вида текстур OpenGL ES 3. Уровни лежат подряд, в уровне подряд слои (грани
+// куба, слои массива, срезы 3D) — «линейная выровненная» раскладка GFX7: шаг строки кратен
+// 64 байтам, слой кратен 256 байтам, у текстур с уровнями стороны дополнены до степени двойки
+// (POW2_PAD). Правила те же, что в AddrLib из Mesa и в shadPS4 (ComputeImageSize).
+enum { TEX_2D, TEX_CUBE, TEX_3D, TEX_ARRAY, TEX_KINDS };
 struct Texture
 {
-	GLenum target = 0;
+	int kind = TEX_2D, layers = 1, deep = 1;	// слои (6 у куба) и глубина 3D
 	int w = 0, h = 0, pitch = 0, rows = 0;	// pitch и rows — в элементах (у BC — в блоках)
 	int bpe = 4, block = 1;					// байт на элемент, размер блока (4 у BC)
 	uint32_t dfmt = 10, nfmt = 0, sel = 0;	// формат T#, перестановка каналов
@@ -734,74 +786,92 @@ struct Texture
 	int cbFormat = 0xA, cbNumber = 0;		// формат как цели рендера (CB)
 	void *mem = NULL;
 	size_t bytes = 0;
-	GLenum wrapS = 0x2901, wrapT = 0x2901, minF = 0x2601, magF = 0x2601;
-	// мип-уровни (только RGBA8 со сторонами — степенями двойки): раскладка как у
-	// «линейной выровненной» (shadPS4 ImageSizeLinearAligned): шаг уровня кратен 16
-	// пикселям, уровни подряд; уровень 0 — как раньше (шаг кратен 64, у степеней двойки
-	// >= 64 это одно и то же). Цепочка до 16x4 — у мелких уровней правила не проверены.
+	GLenum wrapS = 0x2901, wrapT = 0x2901, wrapR = 0x2901, minF = 0x2702, magF = 0x2601;
+	GLenum compare = 0, compareFunc = 0x0203;	// GL_COMPARE_REF_TO_TEXTURE, GL_LEQUAL
+	int baseLevel = 0, maxLevel = 1000, aniso = 1;
+	float minLod = -1000, maxLod = 1000;
+	bool fixedSize = false;					// glTexStorage*
+	bool pow2 = false;						// уровни дополнены до степени двойки
 	int levels = 1;
 	uint32_t filled = 1;					// какие уровни уже загружены
-	size_t mipOff[16] = {};
-	int mipPitch[16] = {}, mipW[16] = {}, mipH[16] = {};
+	size_t mipOff[16] = {}, mipSlice[16] = {};	// начало уровня и размер одного слоя, байт
+	int mipPitch[16] = {}, mipW[16] = {}, mipH[16] = {}, mipD[16] = {};
+	size_t At( int level, int slice ) const { return mipOff[level] + (size_t)slice * mipSlice[level]; }
+	int Slices( int level ) const { return kind == TEX_3D ? mipD[level] : layers; }
 };
 static std::map<GLuint, Texture *> s_textures;
 static GLuint s_activeUnit;
-static GLuint s_bound2D[32];
-static bool s_unitNot2D[32];				// в слот последней привязали куб/3D — их пока нет: даём чёрную
-struct SamplerObj { GLenum wrapS = 0x2901, wrapT = 0x2901, minF = 0x2601, magF = 0x2601; };
+static GLuint s_bound[TEX_KINDS][32];		// у каждого вида текстур своя привязка в каждом слоте
+struct SamplerObj { GLenum wrapS = 0x2901, wrapT = 0x2901, wrapR = 0x2901, minF = 0x2702, magF = 0x2601, compare = 0, compareFunc = 0x0203; int aniso = 1; float minLod = -1000, maxLod = 1000; };
 static std::map<GLuint, SamplerObj> s_samplers;
 static GLuint s_boundSampler[32];
-static GLint s_unpackAlign = 4;
+static GLint s_unpackAlign = 4, s_unpackRow, s_unpackImage, s_skipPixels, s_skipRows, s_skipImages;
 
 static const uint32_t SEL_RGBA = 4u | ( 5u << 3 ) | ( 6u << 6 ) | ( 7u << 9 );
 static const uint32_t SEL_BGRA = 6u | ( 5u << 3 ) | ( 4u << 6 ) | ( 7u << 9 );
 
 static Texture *TexOf( GLuint t ) { auto it = s_textures.find( t ); return it == s_textures.end() ? NULL : it->second; }
 
-// выделить память под уровень 0 (под цель рендера — с запасом по 8 строк)
-static bool TexAlloc( Texture *t, int w, int h )
+static int NextPow2( int v ) { int p = 1; while ( p < v ) p <<= 1; return p; }
+static int FullChain( int w, int h, int d ) { int m = w > h ? w : h, n = 1; if ( d > m ) m = d; while ( m > 1 ) { m >>= 1; n++; } return n > 14 ? 14 : n; }
+// Выделить память. wanted — сколько уровней: 0 — по обстоятельствам (вся цепочка у степеней двойки:
+// изменяемая текстура не говорит заранее, будут ли у неё уровни; у остальных она вырастет в TexGrow).
+static bool TexAlloc( Texture *t, int w, int h, int layers = 1, int deep = 1, int wanted = 0 )
 {
-	int ew = ( w + t->block - 1 ) / t->block, eh = ( h + t->block - 1 ) / t->block;
-	int pitch = ( ew + 63 ) & ~63, rows = ( eh + 7 ) & ~7;
-	size_t bytes = (size_t)pitch * rows * t->bpe;
-	int levels = 1;
-	size_t mipOff[16] = {};
-	int mipPitch[16] = { pitch }, mipW[16] = { w }, mipH[16] = { h };
-	bool pow2 = w >= 64 && h >= 4 && !( w & ( w - 1 ) ) && !( h & ( h - 1 ) );
-	if ( pow2 && t->bpe == 4 && t->block == 1 && !t->depth )
+	const bool isPow2 = !( w & ( w - 1 ) ) && !( h & ( h - 1 ) ) && !( deep & ( deep - 1 ) );
+	const int full = FullChain( w, h, deep );
+	int levels = wanted ? ( wanted < full ? wanted : full ) : isPow2 && !t->depth && w >= 4 && h >= 4 ? full : 1;
+	if ( t->depth ) levels = 1;					// у глубины свои плитки: уровни не поддержаны
+	const bool pad = levels > 1;
+	const int pitch0 = ( ( pad ? NextPow2( w ) : w ) + 63 ) & ~63;		// кратно 64: так требует цель рендера
+	size_t mipOff[16] = {}, mipSlice[16] = {}, off = 0;
+	int mipPitch[16] = {}, mipW[16] = {}, mipH[16] = {}, mipD[16] = {};
+	const int pitchStep = 64 / t->bpe > 8 ? 64 / t->bpe : 8;
+	for ( int l = 0; l < levels; l++ )
 	{
-		size_t off = (size_t)pitch * h * t->bpe;
-		for ( int l = 1; l < 16; l++ )
-		{
-			int wl = w >> l, hl = h >> l;
-			if ( wl < 16 || hl < 4 ) break;
-			off = ( off + 255 ) & ~(size_t)255;
-			mipOff[l] = off; mipPitch[l] = ( wl + 15 ) & ~15; mipW[l] = wl; mipH[l] = hl;
-			off += (size_t)mipPitch[l] * hl * t->bpe;
-			levels = l + 1;
-		}
-		if ( off > bytes ) bytes = off;
+		mipW[l] = w >> l ? w >> l : 1; mipH[l] = h >> l ? h >> l : 1; mipD[l] = deep >> l ? deep >> l : 1;
+		int p = pitch0 >> l ? pitch0 >> l : 1, r = mipH[l], d = mipD[l];
+		if ( pad ) { p = NextPow2( p ); r = NextPow2( ( h >> l ) ? ( h >> l ) : 1 ); d = NextPow2( d ); }
+		if ( pad && l == 0 ) r = NextPow2( h );
+		p = ( p + pitchStep - 1 ) / pitchStep * pitchStep;
+		if ( t->depth ) r = ( r + 7 ) & ~7;
+		while ( (size_t)p * r * t->bpe % 256 ) p += pitchStep;
+		mipPitch[l] = p; mipSlice[l] = (size_t)p * r * t->bpe; mipOff[l] = off;
+		off += mipSlice[l] * ( t->kind == TEX_3D ? d : layers );
 	}
-	bool same = t->mem && t->bytes == bytes && t->w == w && t->h == h && t->levels == levels;
+	// запас по 8 строк: цель рендера считает строки восьмёрками
+	size_t bytes = off + (size_t)mipPitch[0] * 8 * t->bpe;
+	bool same = t->mem && t->bytes == bytes && t->w == w && t->h == h && t->levels == levels && t->layers == layers && t->deep == deep;
 	if ( !same )
 	{
 		if ( t->mem ) GpuFreeLater( t->mem, t->bytes );
-		t->mem = GpuAlloc( bytes, 0x10000 );
+		t->mem = GpuAlloc( bytes, bytes >= 0x10000 ? 0x10000 : 0x1000 );
 		t->bytes = bytes;
 		if ( t->mem ) memset( t->mem, 0, bytes );
 		t->filled = 1;
 	}
-	t->w = w; t->h = h; t->pitch = pitch; t->rows = rows; t->levels = levels;
-	memcpy( t->mipOff, mipOff, sizeof( mipOff ) ); memcpy( t->mipPitch, mipPitch, sizeof( mipPitch ) );
-	memcpy( t->mipW, mipW, sizeof( mipW ) ); memcpy( t->mipH, mipH, sizeof( mipH ) );
+	t->w = w; t->h = h; t->pitch = mipPitch[0]; t->rows = ( h + 7 ) & ~7; t->levels = levels; t->layers = layers; t->deep = deep; t->pow2 = pad;
+	memcpy( t->mipOff, mipOff, sizeof( mipOff ) ); memcpy( t->mipPitch, mipPitch, sizeof( mipPitch ) ); memcpy( t->mipSlice, mipSlice, sizeof( mipSlice ) );
+	memcpy( t->mipW, mipW, sizeof( mipW ) ); memcpy( t->mipH, mipH, sizeof( mipH ) ); memcpy( t->mipD, mipD, sizeof( mipD ) );
 	return t->mem != NULL;
 }
 // сколько уровней подряд от 0 загружено (минус один) — это LAST_LEVEL у T#
 static int TexLastLevel( const Texture *t )
 {
 	int last = 0;
-	while ( last + 1 < t->levels && ( t->filled >> ( last + 1 ) & 1 ) ) last++;
+	while ( last + 1 < t->levels && last + 1 <= t->maxLevel && ( t->filled >> ( last + 1 ) & 1 ) ) last++;
 	return last;
+}
+// Один слой одного уровня как обычная плоская текстура: цель рендера или источник переноса.
+static Texture LevelView( const Texture *t, int level, int slice )
+{
+	Texture v = *t;
+	if ( level < 0 || level >= t->levels || slice < 0 || slice >= t->Slices( level ) || !t->mem ) { v.mem = NULL; return v; }
+	v.kind = TEX_2D; v.layers = v.deep = v.levels = 1; v.filled = 1; v.pow2 = false;
+	v.mem = (uint8_t *)t->mem + t->At( level, slice );
+	v.w = t->mipW[level]; v.h = t->mipH[level]; v.pitch = t->mipPitch[level]; v.rows = ( v.h + 7 ) & ~7;
+	v.mipOff[0] = 0; v.mipSlice[0] = t->mipSlice[level]; v.mipPitch[0] = v.pitch; v.mipW[0] = v.w; v.mipH[0] = v.h; v.mipD[0] = 1;
+	return v;
 }
 
 static int FmtComps( GLenum fmt )
@@ -823,10 +893,53 @@ static int TypeBytes( GLenum type )
 	}
 	return 4;
 }
+// пиксель целиком в одном слове: 2 или 4 байта, 0 — каналы лежат отдельно
+static int PackedBytes( GLenum type )
+{
+	switch ( type )
+	{
+	case 0x8033: case 0x8034: case 0x8363: case 0x8365: case 0x8366: return 2;
+	case 0x84FA: case 0x8367: case 0x8368: case 0x8C3B: case 0x8C3E: return 4;
+	}
+	return 0;
+}
+// Форматы OpenGL ES 3 с заданной точностью. false — формат без размера или незнакомый.
+static bool TexSizedFormat( Texture *t, GLenum f )
+{
+	const uint32_t R = 4u | ( 1u << 9 ), RG = 4u | ( 5u << 3 ) | ( 1u << 9 ), RGB = 4u | ( 5u << 3 ) | ( 6u << 6 ) | ( 1u << 9 ), A = SEL_RGBA;
+	struct Row { GLenum f; uint8_t bpe, dfmt, nfmt, cb, cbn; uint32_t sel; } const rows[] = {
+		{ 0x8229, 1, 1, 0, 1, 0, R }, { 0x822B, 2, 3, 0, 3, 0, RG }, { 0x8051, 4, 10, 0, 10, 0, RGB }, { 0x8058, 4, 10, 0, 10, 0, A },		// R8, RG8, RGB8, RGBA8
+		{ 0x8F94, 1, 1, 1, 1, 1, R }, { 0x8F95, 2, 3, 1, 3, 1, RG }, { 0x8F97, 4, 10, 1, 10, 1, A },										// *_SNORM
+		{ 0x8C41, 4, 10, 9, 10, 6, RGB }, { 0x8C43, 4, 10, 9, 10, 6, A },																	// SRGB8, SRGB8_ALPHA8
+		{ 0x8D62, 4, 10, 0, 10, 0, RGB }, { 0x8056, 4, 10, 0, 10, 0, A }, { 0x8057, 4, 10, 0, 10, 0, A },									// RGB565, RGBA4, RGB5_A1 — как RGBA8
+		{ 0x8059, 4, 9, 0, 9, 0, A }, { 0x8C3A, 4, 6, 7, 6, 7, RGB }, { 0x8C3D, 4, 34, 7, 0, 0, RGB },										// RGB10_A2, R11F_G11F_B10F, RGB9_E5
+		{ 0x822D, 2, 2, 7, 2, 7, R }, { 0x822F, 4, 5, 7, 5, 7, RG }, { 0x881B, 8, 12, 7, 12, 7, RGB }, { 0x881A, 8, 12, 7, 12, 7, A },		// 16F
+		{ 0x822E, 4, 4, 7, 4, 7, R }, { 0x8230, 8, 11, 7, 11, 7, RG }, { 0x8815, 16, 14, 7, 14, 7, RGB }, { 0x8814, 16, 14, 7, 14, 7, A },	// 32F
+		{ 0x8232, 1, 1, 4, 1, 4, R }, { 0x8238, 2, 3, 4, 3, 4, RG }, { 0x8D7C, 4, 10, 4, 10, 4, A },										// 8UI
+		{ 0x8234, 2, 2, 4, 2, 4, R }, { 0x823A, 4, 5, 4, 5, 4, RG }, { 0x8D76, 8, 12, 4, 12, 4, A },										// 16UI
+		{ 0x8236, 4, 4, 4, 4, 4, R }, { 0x823C, 8, 11, 4, 11, 4, RG }, { 0x8D70, 16, 14, 4, 14, 4, A },									// 32UI
+	};
+	for ( const Row &r : rows ) if ( r.f == f )
+	{
+		t->block = 1; t->bgra = t->depth = false;
+		t->bpe = r.bpe; t->dfmt = r.dfmt; t->nfmt = r.nfmt; t->cbFormat = r.cb; t->cbNumber = r.cbn; t->sel = r.sel;
+		return true;
+	}
+	switch ( f )
+	{
+	case 0x81A5: case 0x81A6: case 0x81A7: case 0x8CAC: case 0x88F0: case 0x8CAD:	// DEPTH16/24/32/32F, DEPTH24_STENCIL8, DEPTH32F_STENCIL8
+		t->block = 1; t->bpe = 4; t->bgra = false; t->depth = true; t->cbFormat = 0xA; t->cbNumber = 0;
+		t->dfmt = 4; t->nfmt = 7; t->sel = R;
+		return true;
+	}
+	return false;
+}
 
 // формат хранения по параметрам glTexImage2D
 static void TexChooseFormat( Texture *t, GLenum ifmt, GLenum fmt, GLenum type )
 {
+	if ( ifmt == 0x1903 || ifmt == 0x8227 ) { if ( type == GL_UNSIGNED_BYTE ) ifmt = ifmt == 0x1903 ? 0x8229 : 0x822B; }	// RED, RG
+	if ( TexSizedFormat( t, ifmt ) ) return;
 	t->block = 1; t->bpe = 4; t->dfmt = 10; t->nfmt = 0; t->sel = SEL_RGBA; t->bgra = false; t->depth = false;
 	t->cbFormat = 0xA; t->cbNumber = 0;
 	bool srgb = ifmt == 0x8C43 || ifmt == 0x8C41 || ifmt == 0x8C47 || ifmt == 0x8C45;	// SRGB8_ALPHA8, SRGB8, SLUMINANCE8…
@@ -883,10 +996,9 @@ static void TexChooseCompressed( Texture *t, GLenum ifmt )
 // одна строка исходных пикселей -> строка хранения (RGBA8 или как есть)
 static void ConvertRow( const Texture *t, uint8_t *dst, const uint8_t *src, int w, GLenum fmt, GLenum type )
 {
-	if ( t->bpe != 4 || t->depth || t->nfmt == 7 )
+	if ( t->bpe != 4 || t->depth || t->nfmt == 7 || t->nfmt == 4 || t->dfmt != 10 )
 	{
-		int se = FmtComps( fmt ) * TypeBytes( type );			// байт на пиксель в источнике
-		if ( type == 0x84FA || type == 0x8367 ) se = 4;			// UNSIGNED_INT_24_8 и т. п. — одно слово
+		const int packed = PackedBytes( type ), se = packed ? packed : FmtComps( fmt ) * TypeBytes( type );	// байт на пиксель в источнике
 		if ( se == t->bpe ) { memcpy( dst, src, (size_t)w * se ); return; }
 		int n = se < t->bpe ? se : t->bpe;
 		for ( int x = 0; x < w; x++ ) { memcpy( dst + (size_t)x * t->bpe, src + (size_t)x * se, n ); if ( n < t->bpe ) memset( dst + (size_t)x * t->bpe + n, 0, t->bpe - n ); }
@@ -911,6 +1023,8 @@ static void ConvertRow( const Texture *t, uint8_t *dst, const uint8_t *src, int 
 		uint8_t r, g, b, a;
 		if ( type == 0x8365 ) { a = ( v >> 12 ) * 17; r = ( ( v >> 8 ) & 15 ) * 17; g = ( ( v >> 4 ) & 15 ) * 17; b = ( v & 15 ) * 17; }		// 4_4_4_4_REV (A4R4G4B4)
 		else if ( type == 0x8366 ) { a = ( v >> 15 ) ? 255 : 0; r = ( ( v >> 10 ) & 31 ) * 255 / 31; g = ( ( v >> 5 ) & 31 ) * 255 / 31; b = ( v & 31 ) * 255 / 31; }	// 1_5_5_5_REV
+		else if ( type == 0x8033 ) { r = ( v >> 12 ) * 17; g = ( ( v >> 8 ) & 15 ) * 17; b = ( ( v >> 4 ) & 15 ) * 17; a = ( v & 15 ) * 17; }	// 4_4_4_4
+		else if ( type == 0x8034 ) { r = ( v >> 11 ) * 255 / 31; g = ( ( v >> 6 ) & 31 ) * 255 / 31; b = ( ( v >> 1 ) & 31 ) * 255 / 31; a = v & 1 ? 255 : 0; }	// 5_5_5_1
 		else { r = ( v >> 11 ) * 255 / 31; g = ( ( v >> 5 ) & 63 ) * 255 / 63; b = ( v & 31 ) * 255 / 31; a = 255; }						// 5_6_5
 		dst[4 * x] = r; dst[4 * x + 1] = g; dst[4 * x + 2] = b; dst[4 * x + 3] = a;
 	}
@@ -918,11 +1032,8 @@ static void ConvertRow( const Texture *t, uint8_t *dst, const uint8_t *src, int 
 
 static int SrcBytesPerPixel( GLenum fmt, GLenum type, const Texture *t )
 {
-	if ( t->bpe != 4 || t->depth || t->nfmt == 7 )
-		return ( type == 0x84FA || type == 0x8367 ) ? 4 : FmtComps( fmt ) * TypeBytes( type );
-	if ( type == 0x8365 || type == 0x8366 || type == 0x8363 ) return 2;
-	switch ( fmt ) { case GL_RGB: case 0x80E0: return 3; case GL_LUMINANCE: case GL_ALPHA: return 1; case GL_LUMINANCE_ALPHA: return 2; }
-	return 4;
+	const int packed = PackedBytes( type );
+	return packed ? packed : FmtComps( fmt ) * TypeBytes( type );
 }
 
 static const uint8_t *UnpackSource( const void *pixels )
@@ -935,35 +1046,67 @@ static const uint8_t *UnpackSource( const void *pixels )
 	return (const uint8_t *)pixels;
 }
 
-static void TexUpload( Texture *t, int x0, int y0, int w, int h, GLenum fmt, GLenum type, const void *pixels, int level = 0 )
+static void TexUpload( Texture *t, int x0, int y0, int w, int h, GLenum fmt, GLenum type, const void *pixels, int level = 0, int z0 = 0, int d = 1 )
 {
 	const uint8_t *src = UnpackSource( pixels );
 	if ( !src || !t->mem || level < 0 || level >= t->levels ) return;
-	int sbpp = SrcBytesPerPixel( fmt, type, t );
-	size_t srow = ( (size_t)w * sbpp + s_unpackAlign - 1 ) / s_unpackAlign * s_unpackAlign;
-	uint8_t *base = (uint8_t *)t->mem + t->mipOff[level];
-	int pitch = t->mipPitch[level], maxRows = level ? t->mipH[level] : t->rows, maxW = level ? t->mipW[level] : t->pitch;
-	if ( x0 + w > maxW ) w = maxW - x0;
+	if ( t->depth )
+	{
+		static int s_said;
+		if ( s_said++ < 3 ) ps4glLog( "ps4gl: uploading a depth texture from memory is not supported" );
+		return;
+	}
+	const int sbpp = SrcBytesPerPixel( fmt, type, t );
+	const size_t srow = ( (size_t)( s_unpackRow ? s_unpackRow : w ) * sbpp + s_unpackAlign - 1 ) / s_unpackAlign * s_unpackAlign;
+	const size_t simage = srow * ( s_unpackImage ? s_unpackImage : h );
+	src += (size_t)s_skipPixels * sbpp + s_skipRows * srow + s_skipImages * simage;
+	if ( x0 + w > t->mipW[level] ) w = t->mipW[level] - x0;
 	if ( w <= 0 ) return;
-	for ( int y = 0; y < h && y0 + y < maxRows; y++ )
-		ConvertRow( t, base + ( (size_t)( y0 + y ) * pitch + x0 ) * t->bpe, src + y * srow, w, fmt, type );
+	for ( int z = 0; z < d && z0 + z < t->Slices( level ); z++ )
+	{
+		uint8_t *base = (uint8_t *)t->mem + t->At( level, z0 + z );
+		for ( int y = 0; y < h && y0 + y < t->mipH[level]; y++ )
+			ConvertRow( t, base + ( (size_t)( y0 + y ) * t->mipPitch[level] + x0 ) * t->bpe, src + z * simage + y * srow, w, fmt, type );
+	}
 }
 
+// вид текстуры и грань куба по target; -1 — такого нет
+static int KindOf( GLenum target, int *face = NULL )
+{
+	if ( target >= 0x8515 && target <= 0x851A ) { if ( face ) *face = (int)( target - 0x8515 ); return TEX_CUBE; }
+	switch ( target ) { case GL_TEXTURE_2D: return TEX_2D; case 0x8513: return TEX_CUBE; case 0x806F: return TEX_3D; case 0x8C1A: return TEX_ARRAY; }
+	return -1;
+}
+// у текстуры по умолчанию (номер 0) памяти нет: в неё не пишем
 static Texture *BoundTex( GLenum target )
 {
-	if ( target != GL_TEXTURE_2D ) return NULL;
-	return TexOf( s_bound2D[s_activeUnit & 31] );
+	const int k = KindOf( target );
+	return k < 0 ? NULL : TexOf( s_bound[k][s_activeUnit & 31] );
+}
+static int KindOfSampler( int glType )
+{
+	switch ( glType )
+	{
+	case 0x8B60: case 0x8DC5: case 0x8DCC: case 0x8DD4: return TEX_CUBE;
+	case 0x8B5F: case 0x8DCB: case 0x8DD3: return TEX_3D;
+	case 0x8DC1: case 0x8DC4: case 0x8DCF: case 0x8DD7: return TEX_ARRAY;
+	}
+	return TEX_2D;
 }
 
 static void TSharp( uint32_t *d, const Texture *t )
 {
+	static const uint32_t types[TEX_KINDS] = { 9, 11, 10, 13 };
+	const int last = TexLastLevel( t ), base = t->baseLevel < last ? t->baseLevel : last;
+	const uint32_t lastSlice = (uint32_t)( t->kind == TEX_3D ? t->deep : t->layers ) - 1;
 	uint64_t a = (uint64_t)(uintptr_t)t->mem;
 	d[0] = (uint32_t)( a >> 8 );
 	d[1] = (uint32_t)( a >> 40 & 0xFF ) | ( t->dfmt << 20 ) | ( t->nfmt << 26 );
 	d[2] = (uint32_t)( t->w - 1 ) | ( (uint32_t)( t->h - 1 ) << 14 );
-	d[3] = t->sel | ( (uint32_t)TexLastLevel( t ) << 16 ) | ( 8u << 20 ) | ( 9u << 28 );	// LAST_LEVEL, раскладка 8, 2D
-	d[4] = (uint32_t)( t->pitch * t->block - 1 ) << 13;			// шаг строки в пикселях
-	d[5] = d[6] = d[7] = 0;
+	d[3] = t->sel | ( (uint32_t)base << 12 ) | ( (uint32_t)last << 16 ) | ( ( t->depth ? 5u : 8u ) << 20 ) | ( t->pow2 ? 1u << 25 : 0 ) | ( types[t->kind] << 28 );	// раскладка: 8 — линейная, 5 — плитки глубины
+	d[4] = (uint32_t)( t->pitch * t->block - 1 ) << 13 | ( t->kind == TEX_3D || t->kind == TEX_ARRAY ? lastSlice : 0 );	// шаг строки в пикселях, DEPTH
+	d[5] = t->kind == TEX_2D ? 0 : lastSlice << 13;				// LAST_ARRAY
+	d[6] = d[7] = 0;
 }
 
 static uint32_t WrapMode( GLenum w ) { return w == 0x8370 ? 1 : w == 0x812F ? 2 : w == 0x812D ? 6 : 0; }
@@ -974,16 +1117,53 @@ static void SSharp( uint32_t *d, GLenum ws, GLenum wt, GLenum minF, GLenum magF,
 	uint32_t mip = ( minF == 0x2700 || minF == 0x2701 ) ? 1 : ( minF == 0x2702 || minF == 0x2703 ) ? 2 : 0;
 	if ( lastLevel <= 0 ) mip = 0;
 	d[0] = WrapMode( ws ) | ( WrapMode( wt ) << 3 ) | ( 2u << 6 );
-	d[1] = (uint32_t)( lastLevel > 0 ? lastLevel * 256 : 0 ) << 12;		// MAX_LOD (4.8)
+	d[1] = (uint32_t)( mip ? lastLevel * 256 : 0 ) << 12;		// MAX_LOD (4.8)
 	d[2] = ( FilterMode( magF ) << 20 ) | ( FilterMode( minF ) << 22 ) | ( mip << 26 );
 	d[3] = 0;
 }
+// те же поля есть и у текстуры, и у отдельного сэмплера
+template <class S> static void SamplerOf( uint32_t *d, const S &s, const Texture *t )
+{
+	const int last = TexLastLevel( t );
+	SSharp( d, s.wrapS, s.wrapT, s.minF, s.magF, last );
+	d[0] = ( d[0] & ~( 7u << 6 ) ) | ( WrapMode( s.wrapR ) << 6 );
+	if ( s.compare == 0x884E ) d[0] |= ( s.compareFunc & 7u ) << 12;		// COMPARE_REF_TO_TEXTURE
+	uint32_t ratio = 0;
+	while ( ratio < 4 && ( 2 << ratio ) <= s.aniso ) ratio++;
+	if ( ratio && FilterMode( s.minF ) ) { d[0] |= ratio << 9; d[2] |= ( 2u << 20 ) | ( 2u << 22 ); }	// MAX_ANISO_RATIO, фильтры ANISO_*
+	if ( d[1] )
+	{
+		const float lo = s.minLod < 0 ? 0 : s.minLod > last ? (float)last : s.minLod, hi = s.maxLod < lo ? lo : s.maxLod > last ? (float)last : s.maxLod;
+		d[1] = (uint32_t)( lo * 256 ) | (uint32_t)( hi * 256 ) << 12;
+	}
+}
+
+template <class S> static bool SamplerSet( S &s, GLenum p, float v )
+{
+	const GLenum e = (GLenum)(int)v;
+	switch ( p )
+	{
+	case GL_TEXTURE_WRAP_S: s.wrapS = e; return true;
+	case GL_TEXTURE_WRAP_T: s.wrapT = e; return true;
+	case 0x8072: s.wrapR = e; return true;
+	case GL_TEXTURE_MIN_FILTER: s.minF = e; return true;
+	case GL_TEXTURE_MAG_FILTER: s.magF = e; return true;
+	case 0x813A: s.minLod = v; return true;
+	case 0x813B: s.maxLod = v; return true;
+	case 0x884C: s.compare = e; return true;
+	case 0x884D: s.compareFunc = e; return true;
+	case 0x84FE: s.aniso = v < 1 ? 1 : v > 16 ? 16 : (int)v; return true;		// MAX_ANISOTROPY
+	}
+	return false;
+}
 
 // пустая текстура 1x1 (белая) — когда нужной нет
-static Texture s_whiteTex, s_blackTex;
+static Texture s_whiteTex, s_blackTex[TEX_KINDS];
 
 // ---- FBO и рендербуферы ----
-struct Fbo { GLuint color = 0, depth = 0; bool colorRb = false, depthRb = false; };
+struct Attachment { GLuint name = 0; bool rb = false; int level = 0, slice = 0; };
+static const int MAX_COLORS = 4;
+struct Fbo { Attachment color[MAX_COLORS], depth; uint8_t draw = 1; int read = 0; };	// draw — какие цвета пишутся (glDrawBuffers)
 static std::map<GLuint, Fbo> s_fbos;
 static std::map<GLuint, Texture *> s_rbs;		// рендербуфер хранится как текстура
 static GLuint s_boundRb;
@@ -994,8 +1174,17 @@ struct Target
 	void *color = NULL; int pitch = 0, w = 0, h = 0, rows = 0; uint32_t cbFormat = 0xA, cbNumber = 0, swap = 0;
 	bool flipY = false;				// кадр на экран: строка 0 — сверху (у GL — снизу)
 	void *depth = NULL; int dpitch = 0, drows = 0;
+	struct Extra { void *mem = NULL; int pitch = 0, rows = 0; uint32_t cbFormat = 0, cbNumber = 0, swap = 0; } more[3];	// цвета 1..3
+	uint32_t drawMask = 1;
 	int scale = 1;					// во сколько раз цель больше координат программы (суперсэмплинг FBO 0)
 };
+
+static Texture Attached( const Attachment &a )
+{
+	Texture none;
+	Texture *t = !a.name ? NULL : a.rb ? ( s_rbs.count( a.name ) ? s_rbs[a.name] : NULL ) : TexOf( a.name );
+	return t ? LevelView( t, a.level, a.slice ) : none;
+}
 
 // RoStation: поверхность EGL вне экрана (eglCreatePbufferSurface) заменяет собой FBO 0
 static Texture *s_pbuffer, s_pbufferDepth;
@@ -1020,13 +1209,29 @@ static bool GetTarget( GLuint fboId, Target &t )
 	}
 	auto it = s_fbos.find( fboId );
 	if ( it == s_fbos.end() ) return false;
-	Texture *c = it->second.colorRb ? ( s_rbs.count( it->second.color ) ? s_rbs[it->second.color] : NULL ) : TexOf( it->second.color );
-	if ( !c || !c->mem || c->depth ) return false;
-	t.color = c->mem; t.pitch = c->pitch; t.w = c->w; t.h = c->h; t.rows = c->rows;
-	t.cbFormat = c->cbFormat; t.cbNumber = c->cbNumber; t.swap = c->bgra ? 1 : 0; t.flipY = false;
-	Texture *d = it->second.depthRb ? ( s_rbs.count( it->second.depth ) ? s_rbs[it->second.depth] : NULL ) : TexOf( it->second.depth );
-	if ( d && d->mem && d->depth ) { t.depth = d->mem; t.dpitch = d->pitch; t.drows = d->rows; }
-	return true;
+	const Fbo &f = it->second;
+	t.drawMask = 0;
+	for ( int i = 0; i < MAX_COLORS; i++ )
+	{
+		Texture v = Attached( f.color[i] );
+		if ( !v.mem || v.depth || !v.cbFormat ) { if ( f.color[i].name ) return false; continue; }
+		if ( i == 0 )
+		{
+			t.color = v.mem; t.pitch = v.pitch; t.rows = v.rows;
+			t.cbFormat = v.cbFormat; t.cbNumber = v.cbNumber; t.swap = v.bgra ? 1 : 0;
+		}
+		else t.more[i - 1] = { v.mem, v.pitch, v.rows, (uint32_t)v.cbFormat, (uint32_t)v.cbNumber, v.bgra ? 1u : 0u };
+		if ( !t.w || v.w < t.w ) t.w = v.w;
+		if ( !t.h || v.h < t.h ) t.h = v.h;
+		t.drawMask |= f.draw & 1u << i;
+	}
+	Texture d = Attached( f.depth );
+	if ( d.mem && d.depth )
+	{
+		t.depth = d.mem; t.dpitch = d.pitch; t.drows = d.rows;
+		if ( !t.w ) { t.w = d.w; t.h = d.h; }
+	}
+	return t.w > 0;
 }
 
 // ---- состояние GL, нужное рисованию ----
@@ -1088,14 +1293,23 @@ static void EmitScissor( const Target &t, bool useGlState )
 // цель + окно + ножницы + глубина + смешивание; blendOn/depthOn — с учётом GL
 static void EmitTargetState( const Target &t, bool useGlState )
 {
-	uint64_t a = (uint64_t)(uintptr_t)t.color;
-	Ctx( 0xA318, (uint32_t)( a >> 8 ) );						// CB_COLOR0_BASE
-	Ctx( 0xA319, (uint32_t)( t.pitch / 8 - 1 ) );				// CB_COLOR0_PITCH
-	Ctx( 0xA31A, (uint32_t)( (size_t)t.pitch * t.rows / 64 - 1 ) );	// CB_COLOR0_SLICE
-	Ctx( 0xA31B, 0 );											// CB_COLOR0_VIEW
-	Ctx( 0xA31C, ( t.cbFormat << 2 ) | ( t.cbNumber << 8 ) | ( t.swap << 11 ) );	// CB_COLOR0_INFO
-	Ctx( 0xA31D, 8 );											// CB_COLOR0_ATTRIB: линейная раскладка
-	uint32_t mask = useGlState ? ( ( s_colorMask[0] ? 1 : 0 ) | ( s_colorMask[1] ? 2 : 0 ) | ( s_colorMask[2] ? 4 : 0 ) | ( s_colorMask[3] ? 8 : 0 ) ) : 0xF;
+	uint32_t mask = 0;
+	const uint32_t one = useGlState ? ( ( s_colorMask[0] ? 1 : 0 ) | ( s_colorMask[1] ? 2 : 0 ) | ( s_colorMask[2] ? 4 : 0 ) | ( s_colorMask[3] ? 8 : 0 ) ) : 0xF;
+	for ( uint32_t i = 0; i < 4; i++ )							// регистры цвета i идут с шагом 15
+	{
+		Target::Extra c;
+		if ( i ) c = t.more[i - 1]; else c = { t.color, t.pitch, t.rows, t.cbFormat, t.cbNumber, t.swap };
+		const uint32_t r = 0xA318 + 15 * i;
+		if ( !c.mem ) { Ctx( r + 4, 0 ); continue; }			// формата нет — цель выключена
+		Ctx( r, (uint32_t)( (uint64_t)(uintptr_t)c.mem >> 8 ) );	// CB_COLOR_BASE
+		Ctx( r + 1, (uint32_t)( c.pitch / 8 - 1 ) );				// CB_COLOR_PITCH
+		Ctx( r + 2, (uint32_t)( (size_t)c.pitch * c.rows / 64 - 1 ) );	// CB_COLOR_SLICE
+		Ctx( r + 3, 0 );											// CB_COLOR_VIEW
+		// BLEND_CLAMP: у форматов 0..1 цвет ограничивается до смешивания
+		Ctx( r + 4, ( c.cbFormat << 2 ) | ( c.cbNumber << 8 ) | ( c.swap << 11 ) | ( c.cbNumber == 7 || c.cbNumber == 4 ? 0 : 1u << 15 ) );	// CB_COLOR_INFO
+		Ctx( r + 5, 8 );											// CB_COLOR_ATTRIB: линейная раскладка
+		if ( t.drawMask >> i & 1 ) mask |= one << ( 4 * i );
+	}
 	Ctx( 0xA08E, mask );										// CB_TARGET_MASK
 	Ctx( 0xA08F, 0xF );											// CB_SHADER_MASK
 	Ctx( 0xA202, ( 1u << 4 ) | ( 0xCCu << 16 ) );				// CB_COLOR_CONTROL
@@ -1103,7 +1317,7 @@ static void EmitTargetState( const Target &t, bool useGlState )
 	uint32_t bs = BlendFactor( s_blendSrc ), bd = BlendFactor( s_blendDst ), be = BlendFunc( s_blendEq );
 	uint32_t bsA = BlendFactor( s_blendSrcA ), bdA = BlendFactor( s_blendDstA ), beA = BlendFunc( s_blendEqA );
 	uint32_t sepA = ( bsA != bs || bdA != bd || beA != be ) ? ( 1u << 29 ) : 0;
-	Ctx( 0xA1E0, blend ? ( bs | ( be << 5 ) | ( bd << 8 ) | ( bsA << 16 ) | ( beA << 21 ) | ( bdA << 24 ) | sepA | ( 1u << 30 ) ) : 0 );	// CB_BLEND0_CONTROL
+	for ( uint32_t i = 0; i < 4; i++ ) Ctx( 0xA1E0 + i, blend ? ( bs | ( be << 5 ) | ( bd << 8 ) | ( bsA << 16 ) | ( beA << 21 ) | ( bdA << 24 ) | sepA | ( 1u << 30 ) ) : 0 );	// CB_BLEND0_CONTROL
 	const uint32_t bc[4] = { F2U( s_blendColor[0] ), F2U( s_blendColor[1] ), F2U( s_blendColor[2] ), F2U( s_blendColor[3] ) };
 	SetRegs( 0x69, 0xA000, 0xA105, bc, 4 );						// CB_BLEND_RED..ALPHA
 	// глубина: Z_32_FLOAT, плитки Depth1DThin (индекс 5)
@@ -1130,13 +1344,18 @@ static void EmitTargetState( const Target &t, bool useGlState )
 	Ctx( 0xA002, 0 ); Ctx( 0xA005, 0 );
 	Ctx( 0xA003, 2u | ( 2u << 2 ) | ( 2u << 4 ) );				// DB_RENDER_OVERRIDE: HiZ/HiS выкл
 	Ctx( 0xA200, ( depthOn ? ( ( 1u << 1 ) | ( s_depthMask ? ( 1u << 2 ) : 0 ) | ( CompareFunc( s_depthFunc ) << 4 ) ) : 0 ) |
-	             ( stencilOn ? ( 1u | ( CompareFunc( s_stFunc ) << 8 ) ) : 0 ) );	// DB_DEPTH_CONTROL
+	             ( stencilOn ? ( 1u | ( 1u << 7 ) | ( CompareFunc( s_st[0].func ) << 8 ) | ( CompareFunc( s_st[1].func ) << 20 ) ) : 0 ) );	// DB_DEPTH_CONTROL
 	if ( stencilOn )
 	{
-		Ctx( 0xA10B, StencilOp( s_stOps[0] ) | ( StencilOp( s_stOps[2] ) << 4 ) | ( StencilOp( s_stOps[1] ) << 8 ) );	// DB_STENCIL_CONTROL: FAIL, ZPASS, ZFAIL
-		const int ref = s_stRef < 0 ? 0 : s_stRef > 255 ? 255 : s_stRef;
-		const uint32_t m = (uint32_t)ref | ( ( s_stRead & 0xFF ) << 8 ) | ( ( s_stWrite & 0xFF ) << 16 ) | ( 1u << 24 );
-		const uint32_t rm[2] = { m, m };
+		uint32_t ops = 0, rm[2];
+		for ( int i = 0; i < 2; i++ )
+		{
+			const StencilFace &f = s_st[i];
+			ops |= ( StencilOp( f.ops[0] ) | ( StencilOp( f.ops[2] ) << 4 ) | ( StencilOp( f.ops[1] ) << 8 ) ) << ( 12 * i );	// FAIL, ZPASS, ZFAIL
+			const int ref = f.ref < 0 ? 0 : f.ref > 255 ? 255 : f.ref;
+			rm[i] = (uint32_t)ref | ( ( f.read & 0xFF ) << 8 ) | ( ( f.write & 0xFF ) << 16 ) | ( 1u << 24 );
+		}
+		Ctx( 0xA10B, ops );										// DB_STENCIL_CONTROL
 		SetRegs( 0x69, 0xA000, 0xA10C, rm, 2 );					// DB_STENCILREFMASK, _BF
 	}
 	Ctx( 0xA000, 0 );
@@ -1156,13 +1375,14 @@ static void EmitTargetState( const Target &t, bool useGlState )
 		SetRegs( 0x69, 0xA000, 0xA2FA, gb, 4 );					// PA_CL_GB_VERT_CLIP/DISC, HORZ_CLIP/DISC
 	}
 	uint32_t su = 0;
-	if ( useGlState && s_enabled[CapSlot( GL_CULL_FACE )] )
+	if ( useGlState )
 	{
+		const bool cull = s_enabled[CapSlot( GL_CULL_FACE )];
 		// видеокарта считает обход в экранных координатах (Y вниз), GL — с Y вверх:
 		// в целях без переворота (FBO) числа Y те же, значит обход виден зеркально
 		bool cw = s_frontFace == GL_CW;
 		if ( !t.flipY ) cw = !cw;
-		su = ( s_cullFace != GL_BACK ? 1u : 0 ) | ( s_cullFace != GL_FRONT ? ( 1u << 1 ) : 0 ) | ( cw ? ( 1u << 2 ) : 0 );	// CULL_FRONT, CULL_BACK, FACE
+		su = ( cull && s_cullFace != GL_BACK ? 1u : 0 ) | ( cull && s_cullFace != GL_FRONT ? ( 1u << 1 ) : 0 ) | ( cw ? ( 1u << 2 ) : 0 );	// CULL_FRONT, CULL_BACK, FACE
 	}
 	// смещение глубины (glPolygonOffset). Глубина Z_32_FLOAT — как в Mesa radeonsi:
 	// NEG_NUM_DB_BITS = -23, DB_IS_FLOAT_FMT, scale = factor * 16, offset = units
@@ -1211,6 +1431,7 @@ static void VSharpAttrib( uint32_t *d, const Attrib &a )
 	case GL_BYTE: { static const uint32_t f[5] = { 0, 1, 3, 10, 10 }; dfmt = f[size < 5 ? size : 4]; nfmt = a.norm ? 1 : 3; comp = 1; break; }
 	case GL_UNSIGNED_SHORT: { static const uint32_t f[5] = { 0, 2, 5, 12, 12 }; dfmt = f[size < 5 ? size : 4]; nfmt = a.norm ? 0 : 2; comp = 2; break; }
 	case GL_SHORT: { static const uint32_t f[5] = { 0, 2, 5, 12, 12 }; dfmt = f[size < 5 ? size : 4]; nfmt = a.norm ? 1 : 3; comp = 2; break; }
+	case 0x8368: case 0x8D9F: dfmt = 9; nfmt = a.type == 0x8368 ? ( a.norm ? 0 : 2 ) : ( a.norm ? 1 : 3 ); comp = 1; break;	// 2_10_10_10_REV
 	default: break;
 	}
 	uint32_t elem = comp * ( size == 3 && comp < 4 ? 4 : size );
@@ -1259,7 +1480,7 @@ static void *FetchCode( int n )
 
 // пользовательские SGPR и расширенная таблица по слотам .sb
 static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem, int cbSize, void *fetch, void *vtable,
-                       const Program *p )
+                       const Program *p, int kind = TEX_2D, const int *units = NULL )
 {
 	for ( uint32_t s : sh->slots )
 	{
@@ -1276,20 +1497,16 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 		}
 		else if ( type == 0x00 || type == 0x01 )
 		{
-			int unit = p && api < 16 ? p->samplerUnit[api] : (int)api;
-			Texture *t = TexOf( s_bound2D[unit & 31] );
-			if ( !t || !t->mem ) t = &s_whiteTex;
-			if ( s_unitNot2D[unit & 31] ) t = &s_blackTex;
+			int unit = units && api < 16 ? units[api] : p && api < 16 ? p->samplerUnit[api] : (int)api;
+			Texture *t = TexOf( s_bound[kind][unit & 31] );
+			// незагруженная текстура по правилам GL чёрная; у готовых шейдеров PS4GL — белая
+			if ( !t || !t->mem ) t = sh->tableReg < 0 && !units ? &s_whiteTex : &s_blackTex[kind];
 			if ( type == 0x00 ) { TSharp( v, t ); n = 8; }
 			else
 			{
 				GLuint so = s_boundSampler[unit & 31];
-				if ( so && s_samplers.count( so ) )
-				{
-					const SamplerObj &sm = s_samplers[so];
-					SSharp( v, sm.wrapS, sm.wrapT, sm.minF, sm.magF, TexLastLevel( t ) );
-				}
-				else SSharp( v, t->wrapS, t->wrapT, t->minF, t->magF, TexLastLevel( t ) );
+				auto sm = so ? s_samplers.find( so ) : s_samplers.end();
+				if ( sm != s_samplers.end() ) SamplerOf( v, sm->second, t ); else SamplerOf( v, *t, t );
 				n = 4;
 			}
 		}
@@ -1305,11 +1522,12 @@ static void FillSlots( const Shader *sh, uint32_t *ud, uint8_t *ext, void *cbMem
 
 // RoStation: таблица ресурсов шейдера, собранного на консоли: привязка N лежит со смещением
 // N * RS_BINDING_STRIDE; 0 — константы (V#), дальше текстуры (T#, через 32 байта S#)
-static void FillTable( const Shader *sh, uint32_t *ud, void *cbMem, int cbSize, const Program *p )
+static void FillTable( const Shader *sh, uint32_t *ud, void *cbMem, int cbSize, const Program *p, const int *units )
 {
-	if ( sh->tableReg < 0 || !cbMem ) return;
+	if ( sh->tableReg < 0 ) return;
 	int top = 0;
-	for ( auto &sd : sh->samplers ) if ( sd.index + 1 > top ) top = sd.index + 1;
+	for ( auto &sd : sh->samplers ) if ( sd.binding > top ) top = sd.binding;
+	for ( auto &b : sh->blocks ) if ( b.binding > top ) top = b.binding;
 	const size_t bytes = (size_t)( top + 1 ) * RS_BINDING_STRIDE;
 	uint8_t *tab = (uint8_t *)Upload( NULL, bytes );
 	if ( !tab ) return;
@@ -1322,8 +1540,25 @@ static void FillTable( const Shader *sh, uint32_t *ud, void *cbMem, int cbSize, 
 	{
 		uint32_t d[16] = {};
 		one.slots = { (uint32_t)sd.index << 8, 0x01u | (uint32_t)sd.index << 8 | 8u << 16 };	// T# в d[0..7], S# в d[8..11]
-		FillSlots( &one, d, NULL, NULL, 0, NULL, NULL, p );
-		memcpy( tab + ( sd.index + 1 ) * RS_BINDING_STRIDE, d, 48 );
+		FillSlots( &one, d, NULL, NULL, 0, NULL, NULL, p, KindOfSampler( sd.glType ), units );
+		memcpy( tab + sd.binding * RS_BINDING_STRIDE, d, 48 );
+	}
+	for ( auto &b : sh->blocks )
+	{
+		int slot = 0;
+		for ( auto &k : p->blocks ) if ( k.name == b.name ) slot = k.slot;
+		const UniformRange &r = s_uniformBuffers[slot];
+		Buffer *buf = FindBuffer( r.buffer );
+		// без буфера чтение даёт нули: у V# ноль записей
+		uint32_t d[4] = { 0, 0, 0, cb[3] };
+		if ( buf && buf->data && r.offset < buf->size )
+		{
+			const size_t left = buf->size - r.offset;
+			const uint64_t at = (uint64_t)(uintptr_t)buf->data + r.offset;
+			buf->usedFrame = s_frameNo;
+			d[0] = (uint32_t)at; d[1] = (uint32_t)( at >> 32 & 0xFFFF ); d[2] = (uint32_t)( r.size && r.size < left ? r.size : left );
+		}
+		memcpy( tab + b.binding * RS_BINDING_STRIDE, d, 16 );
 	}
 	ud[sh->tableReg] = (uint32_t)(uintptr_t)tab;
 }
@@ -1334,12 +1569,13 @@ static uint32_t PrimType( GLenum mode )
 	return 4;
 }
 
-static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, const void *indices, GLint baseVertex, GLint first )
+static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, const void *indices, GLint baseVertex, GLint first, GLsizei instances = 1 )
 {
 	if ( mode > GL_TRIANGLE_FAN ) { GlError( GL_INVALID_ENUM ); return; }
 	if ( indexed && itype != GL_UNSIGNED_BYTE && itype != GL_UNSIGNED_SHORT && itype != GL_UNSIGNED_INT ) { GlError( GL_INVALID_ENUM ); return; }
 	if ( count < 0 || first < 0 ) { GlError( GL_INVALID_VALUE ); return; }
-	if ( count == 0 || s_video < 0 ) return;
+	if ( instances < 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( count == 0 || instances == 0 || s_video < 0 ) return;
 	Program *p = CurProgram();
 	Shader *vs = p && p->linked && s_shaders.count( p->vs ) ? s_shaders[p->vs] : NULL;
 	Shader *ps = p && p->linked && s_shaders.count( p->ps ) ? s_shaders[p->ps] : NULL;
@@ -1371,6 +1607,9 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	Ctx( 0xA1B1, vs->hdr[6] );									// SPI_VS_OUT_CONFIG
 	Ctx( 0xA1C3, 4 );											// SPI_SHADER_POS_FORMAT
 	Ctx( 0xA1C5, ps->hdr[7] );									// SPI_SHADER_COL_FORMAT
+	uint32_t shaderMask = 0;
+	for ( int k = 0; k < 4; k++ ) if ( ps->hdr[7] >> ( 4 * k ) & 15 ) shaderMask |= 15u << ( 4 * k );
+	Ctx( 0xA08F, shaderMask );									// CB_SHADER_MASK: какие цвета выдаёт шейдер
 	Ctx( 0xA1B3, ps->hdr[8] ); Ctx( 0xA1B4, ps->hdr[9] );		// SPI_PS_INPUT_ENA / ADDR
 	Ctx( 0xA1B6, (uint32_t)p->nPsInputs );						// SPI_PS_IN_CONTROL
 	Ctx( 0xA203, ps->hdr[12] );									// DB_SHADER_CONTROL
@@ -1442,7 +1681,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	}
 	void *vcb = Upload( p->vsCB.data(), p->vsCB.size() );
 	FillSlots( vs, vsud, NULL, vcb, (int)p->vsCB.size(), emu ? FetchCodeIdx( p->nAttribs, idx32 ) : FetchCode( p->nAttribs ), vtab, p );
-	FillTable( vs, vsud, vcb, (int)p->vsCB.size(), p );
+	FillTable( vs, vsud, vcb, (int)p->vsCB.size(), p, p->samplerUnitVs );
 	uint64_t a = (uint64_t)(uintptr_t)vs->code;
 	const uint32_t vsr[4] = { (uint32_t)( a >> 8 ), (uint32_t)( a >> 40 ), vs->hdr[4], vs->hdr[5] };
 	SetRegs( 0x76, 0x2C00, 0x2C48, vsr, 4 );
@@ -1453,7 +1692,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	if ( ext ) memset( ext, 0, 1024 );
 	void *pcb = Upload( p->psCB.data(), p->psCB.size() );
 	FillSlots( ps, psud, ext, pcb, (int)p->psCB.size(), NULL, NULL, p );
-	FillTable( ps, psud, pcb, (int)p->psCB.size(), p );
+	FillTable( ps, psud, pcb, (int)p->psCB.size(), p, p->samplerUnit );
 	a = (uint64_t)(uintptr_t)ps->code;
 	const uint32_t psr[4] = { (uint32_t)( a >> 8 ), (uint32_t)( a >> 40 ), ps->hdr[4], ps->hdr[5] };
 	SetRegs( 0x76, 0x2C00, 0x2C08, psr, 4 );
@@ -1462,17 +1701,18 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	Uc( 0xC242, PrimType( mode ) );								// VGT_PRIMITIVE_TYPE
 	Ctx( 0xA100, 0xFFFFFFFFu ); Ctx( 0xA101, 0 );				// VGT_MAX/MIN_VTX_INDX
 	Ctx( 0xA102, emu ? 0u : seqFirst >= 0 ? (uint32_t)seqFirst : (uint32_t)first );	// VGT_INDX_OFFSET
-	*s_cmd++ = Pkt3( 0x2F, 1 ); *s_cmd++ = 1;					// NUM_INSTANCES
+	*s_cmd++ = Pkt3( 0x2F, 1 ); *s_cmd++ = (uint32_t)instances;	// NUM_INSTANCES; номер копии шейдер получает в v3
 	*s_cmd++ = Pkt3( 0x2D, 2 ); *s_cmd++ = (uint32_t)count; *s_cmd++ = 2;	// DRAW_INDEX_AUTO
 	if ( s_drawFbo == 0 ) s_frameDrawsFb0++;
 }
 
 // ---- перенос (glBlitFramebuffer): прямоугольник с текстурой ----
 static void *s_blitVs, *s_blitPs, *s_clearPs;
-static void BlitTexture( const Texture *src, const Target &t, GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLenum filter )
+static void BlitTexture( const Texture *src, const Target &t, GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLenum filter, bool scissor = false )
 {
 	FlushCaches();						// источник только что был целью рендера
 	EmitTargetState( t, false );
+	if ( scissor ) EmitScissor( t, true );
 	// вершины: позиция (в координатах цели -> NDC) и u, v источника
 	auto nx = [&]( float x ) { return x / t.w * 2.0f - 1.0f; };
 	auto ny = [&]( float y ) { return y / t.h * 2.0f - 1.0f; };
@@ -1508,11 +1748,13 @@ static void DoBlit( GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint
 {
 	auto it = s_fbos.find( s_readFbo );
 	if ( it == s_fbos.end() ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
-	Texture *src = it->second.colorRb ? ( s_rbs.count( it->second.color ) ? s_rbs[it->second.color] : NULL ) : TexOf( it->second.color );
+	const int from = it->second.read;
+	Texture view = from >= 0 ? Attached( it->second.color[from] ) : Texture(), *src = &view;
 	Target t;
-	if ( !src || !src->mem || !GetTarget( s_drawFbo, t ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
+	if ( from < 0 ) return;
+	if ( !src->mem || !GetTarget( s_drawFbo, t ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
 	if ( !CmdRoom( 600 ) ) return;
-	BlitTexture( src, t, sx0, sy0, sx1, sy1, dx0 * t.scale, dy0 * t.scale, dx1 * t.scale, dy1 * t.scale, filter );
+	BlitTexture( src, t, sx0, sy0, sx1, sy1, dx0 * t.scale, dy0 * t.scale, dx1 * t.scale, dy1 * t.scale, filter, true );
 	if ( s_drawFbo == 0 ) s_frameDrawsFb0++;
 }
 
@@ -1536,12 +1778,32 @@ static void ResolveSupersampling()
 // Очистка цели. Быстрый путь — прямоугольник на всю цель самой видеокартой
 // (заливка DMA в 1080p стоит порядка 20 мс на кадр). Цвет — шейдер g_clearPs из s0..s3,
 // глубина — z в вершинах через обычное окно вывода.
-static void DoClear( GLbitfield mask )
+static void ClearOne( Target &t, GLbitfield mask, const GLfloat *rgba );
+// only — номер одного цвета (glClearBuffer*), -1 — все, что включены в glDrawBuffers
+static void DoClear( GLbitfield mask, int only = -1, const GLfloat *rgba = s_clearColor )
 {
 	Target t;
-	if ( !GetTarget( s_drawFbo, t ) || !CmdRoom( 4096 ) ) return;
+	if ( !GetTarget( s_drawFbo, t ) ) return;
+	if ( !( mask & GL_COLOR_BUFFER_BIT ) ) { ClearOne( t, mask, rgba ); return; }
+	const uint32_t colors = only < 0 ? t.drawMask : t.drawMask & 1u << only;
+	Target one = t;
+	for ( Target::Extra &e : one.more ) e = Target::Extra();
+	one.drawMask = 1;
+	bool any = false;
+	for ( int i = 0; i < 4; i++ )
+	{
+		if ( !( colors >> i & 1 ) ) continue;
+		if ( i ) { const Target::Extra &e = t.more[i - 1]; one.color = e.mem; one.pitch = e.pitch; one.rows = e.rows; one.cbFormat = e.cbFormat; one.cbNumber = e.cbNumber; one.swap = e.swap; }
+		ClearOne( one, any ? GL_COLOR_BUFFER_BIT : mask, rgba );
+		any = true;
+	}
+	if ( !any && ( mask & ~GL_COLOR_BUFFER_BIT ) ) ClearOne( t, mask & ~GL_COLOR_BUFFER_BIT, rgba );
+}
+static void ClearOne( Target &t, GLbitfield mask, const GLfloat *rgba )
+{
+	if ( !CmdRoom( 4096 ) ) return;
 	bool doColor = ( mask & GL_COLOR_BUFFER_BIT ) != 0, doDepth = ( mask & GL_DEPTH_BUFFER_BIT ) && t.depth;
-	bool doStencil = ( mask & 0x400 ) && t.depth && ( s_stWrite & 0xFF );
+	bool doStencil = ( mask & 0x400 ) && t.depth && ( s_st[0].write & 0xFF );
 	if ( doStencil && !StencilOf( t.depth, (size_t)t.dpitch * t.drows, true ) ) { GlError( GL_OUT_OF_MEMORY ); doStencil = false; }
 	// буфер глубины другого размера, чем цель: прямоугольник накроет его не целиком — заливаем DMA
 	if ( doDepth && !s_enabled[CapSlot( GL_SCISSOR_TEST )] && ( t.dpitch > t.pitch + 64 || t.drows > t.rows + 64 || t.dpitch < t.w || t.drows < t.h ) )
@@ -1563,7 +1825,7 @@ static void DoClear( GLbitfield mask )
 	if ( doStencil )
 	{
 		Ctx( 0xA10B, 3u | ( 3u << 4 ) | ( 3u << 8 ) );				// REPLACE
-		const uint32_t m = ( (uint32_t)s_clearStencil & 0xFF ) | ( 0xFFu << 8 ) | ( ( s_stWrite & 0xFF ) << 16 ) | ( 1u << 24 );
+		const uint32_t m = ( (uint32_t)s_clearStencil & 0xFF ) | ( 0xFFu << 8 ) | ( ( s_st[0].write & 0xFF ) << 16 ) | ( 1u << 24 );
 		const uint32_t rm[2] = { m, m };
 		SetRegs( 0x69, 0xA000, 0xA10C, rm, 2 );
 	}
@@ -1588,7 +1850,7 @@ static void DoClear( GLbitfield mask )
 	a = (uint64_t)(uintptr_t)s_clearPs;
 	const uint32_t psr[4] = { (uint32_t)( a >> 8 ), (uint32_t)( a >> 40 ), 0u, 4u << 1 };	// 4 VGPR, 8 SGPR; USER_SGPR = 4
 	SetRegs( 0x76, 0x2C00, 0x2C08, psr, 4 );
-	const uint32_t col[4] = { F2U( s_clearColor[0] ), F2U( s_clearColor[1] ), F2U( s_clearColor[2] ), F2U( s_clearColor[3] ) };
+	const uint32_t col[4] = { F2U( rgba[0] ), F2U( rgba[1] ), F2U( rgba[2] ), F2U( rgba[3] ) };
 	SetRegs( 0x76, 0x2C00, 0x2C0C, col, 4 );
 	Uc( 0xC242, 4 );
 	Ctx( 0xA100, 0xFFFFFFFFu ); Ctx( 0xA101, 0 ); Ctx( 0xA102, 0 );
@@ -1612,9 +1874,10 @@ static void DrawInit()
 	s_clearPs = GpuCopy( g_clearPs, sizeof( g_clearPs ) );
 	s_whiteTex.w = s_whiteTex.h = 1; s_whiteTex.pitch = 64; s_whiteTex.rows = 8; s_whiteTex.bpe = 4;
 	s_whiteTex.sel = SEL_RGBA;			// без этого все каналы = 0 (прозрачно-чёрная «белая» заглушка)
-	s_blackTex = s_whiteTex;
-	s_blackTex.mem = GpuAlloc( 64 * 8 * 4, 0x10000 );
-	if ( s_blackTex.mem ) { uint32_t *b = (uint32_t *)s_blackTex.mem; for ( int i = 0; i < 64 * 8; i++ ) b[i] = 0xFF000000u; }
+	s_whiteTex.mipPitch[0] = 64; s_whiteTex.mipW[0] = s_whiteTex.mipH[0] = s_whiteTex.mipD[0] = 1; s_whiteTex.mipSlice[0] = 256;
+	void *black = GpuAlloc( 64 * 8 * 4, 0x10000 );		// хватает и на шесть граней куба
+	if ( black ) { uint32_t *b = (uint32_t *)black; for ( int i = 0; i < 64 * 8; i++ ) b[i] = 0xFF000000u; }
+	for ( int k = 0; k < TEX_KINDS; k++ ) { s_blackTex[k] = s_whiteTex; s_blackTex[k].kind = k; s_blackTex[k].layers = k == TEX_CUBE ? 6 : 1; s_blackTex[k].mem = black; }
 	s_whiteTex.mem = GpuAlloc( 64 * 8 * 4, 0x10000 );
 	if ( s_whiteTex.mem ) memset( s_whiteTex.mem, 0xFF, 64 * 8 * 4 );
 }
@@ -1663,6 +1926,44 @@ void glBindBuffer( GLenum target, GLuint b )
 	if ( !BufferTargetOk( target ) ) { GlError( GL_INVALID_ENUM ); return; }
 	s_boundBuffer[BufferSlot( target )] = b;
 }
+void glBindBufferRange( GLenum target, GLuint i, GLuint b, GLintptr off, GLsizeiptr size )
+{
+	if ( target != 0x8A11 ) { GlError( GL_INVALID_ENUM ); return; }				// UNIFORM_BUFFER
+	if ( i >= 64 || off < 0 || size < 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	glBindBuffer( target, b );
+	s_uniformBuffers[i] = { b, (size_t)off, (size_t)size };
+}
+void glBindBufferBase( GLenum target, GLuint i, GLuint b ) { glBindBufferRange( target, i, b, 0, 0 ); }
+GLuint glGetUniformBlockIndex( GLuint prog, const GLchar *name )
+{
+	if ( name && s_programs.count( prog ) )
+		for ( size_t i = 0; i < s_programs[prog]->blocks.size(); i++ ) if ( s_programs[prog]->blocks[i].name == name ) return (GLuint)i;
+	return 0xFFFFFFFFu;															// INVALID_INDEX
+}
+void glUniformBlockBinding( GLuint prog, GLuint i, GLuint slot )
+{
+	if ( !s_programs.count( prog ) || i >= s_programs[prog]->blocks.size() || slot >= 64 ) { GlError( GL_INVALID_VALUE ); return; }
+	s_programs[prog]->blocks[i].slot = (int)slot;
+}
+void glGetActiveUniformBlockiv( GLuint prog, GLuint i, GLenum p, GLint *v )
+{
+	if ( !v || !s_programs.count( prog ) || i >= s_programs[prog]->blocks.size() ) { GlError( GL_INVALID_VALUE ); return; }
+	const Program::Block &b = s_programs[prog]->blocks[i];
+	switch ( p )
+	{
+	case 0x8A3F: *v = b.slot; return;											// UNIFORM_BLOCK_BINDING
+	case 0x8A40: *v = b.size; return;											// DATA_SIZE
+	case 0x8A41: *v = (GLint)b.name.size() + 1; return;							// NAME_LENGTH
+	case 0x8A44: *v = b.inVs; return; case 0x8A46: *v = b.inPs; return;			// REFERENCED_BY_VERTEX/FRAGMENT_SHADER
+	default: *v = 0; return;													// членов блока драйвер не перечисляет
+	}
+}
+void glGetActiveUniformBlockName( GLuint prog, GLuint i, GLsizei cap, GLsizei *len, GLchar *name )
+{
+	if ( !s_programs.count( prog ) || i >= s_programs[prog]->blocks.size() || cap < 1 || !name ) { GlError( GL_INVALID_VALUE ); return; }
+	const int n = snprintf( name, cap, "%s", s_programs[prog]->blocks[i].name.c_str() );
+	if ( len ) *len = n < cap ? n : cap - 1;
+}
 void glBindFramebuffer( GLenum target, GLuint fb )
 {
 	if ( target != GL_FRAMEBUFFER && target != 0x8CA9 && target != 0x8CA8 ) { GlError( GL_INVALID_ENUM ); return; }
@@ -1674,10 +1975,12 @@ void glBindRenderbuffer( GLenum, GLuint rb ) { s_boundRb = rb; }
 void glBindSampler( GLuint unit, GLuint smp ) { s_boundSampler[unit & 31] = smp; }
 void glBindTexture( GLenum target, GLuint tex )
 {
-		if ( target != GL_TEXTURE_2D ) { if ( tex ) s_unitNot2D[s_activeUnit & 31] = true; return; }	// кубы и 3D — позже
-	s_bound2D[s_activeUnit & 31] = tex;
-	if ( tex ) s_unitNot2D[s_activeUnit & 31] = false;
-	if ( tex && !s_textures.count( tex ) ) s_textures[tex] = new Texture();
+	const int k = KindOf( target );
+	if ( k < 0 ) { GlError( GL_INVALID_ENUM ); return; }
+	Texture *t = TexOf( tex );
+	if ( tex && !t ) { t = s_textures[tex] = new Texture(); t->kind = k; }
+	if ( t && t->kind != k ) { GlError( GL_INVALID_OPERATION ); return; }
+	s_bound[k][s_activeUnit & 31] = tex;
 }
 void glBindVertexArray( GLuint id )
 {
@@ -1745,7 +2048,6 @@ void glClear( GLbitfield mask )
 void glClearColor( GLfloat r, GLfloat g, GLfloat b, GLfloat a ) { s_clearColor[0] = r; s_clearColor[1] = g; s_clearColor[2] = b; s_clearColor[3] = a; }
 void glClearDepthf( GLfloat d ) { s_clearDepth = d; }
 void glClearStencil( GLint v ) { s_clearStencil = v; }
-GLenum glClientWaitSync( GLsync, GLbitfield, GLuint64 ) { return GL_ALREADY_SIGNALED_; }
 void glColorMask( GLboolean r, GLboolean g, GLboolean b, GLboolean a ) { s_colorMask[0] = r; s_colorMask[1] = g; s_colorMask[2] = b; s_colorMask[3] = a; }
 // RoStation: GLSL ES 3.00 -> код видеокарты на самой консоли (native/glsl_compiler.cpp)
 void glCompileShader( GLuint id )
@@ -1772,11 +2074,15 @@ void glCompileShader( GLuint id )
 	if ( e ) { sh->log = "no thread for the shader compiler"; return; }
 	pthread_join( th, NULL );
 	bool ok = job.ok;
-	if ( ok && vertex && !rs.samplers.empty() ) { ok = false; rs.log += "textures in vertex shaders are not supported yet"; }
-	for ( auto &t : rs.samplers ) if ( t.binding < 1 || t.binding > 16 ) { ok = false; rs.log += "bad texture binding"; }
+	if ( ok && rs.samplers.size() > 16 ) { ok = false; rs.log += "more than 16 textures"; }
 	if ( ok && rs.regs.size() > 64 ) { ok = false; rs.log += "shader header is too long"; }
 	sh->log = rs.log;
-	if ( !ok ) return;
+	if ( !ok )
+	{
+		static int s_said;
+		if ( s_said++ < 20 ) ps4glLog( "ps4gl: a %s shader of %zu bytes did not compile: %.400s", vertex ? "vertex" : "fragment", sh->source.size(), rs.log.c_str() );
+		return;
+	}
 	if ( sh->code ) GpuFreeLater( sh->code, sh->codeBytes + 256 );
 	sh->codeBytes = rs.code.size();
 	sh->code = GpuAlloc( sh->codeBytes + 256, 256 );
@@ -1792,7 +2098,8 @@ void glCompileShader( GLuint id )
 	sh->cbSize = rs.cbSize;
 	sh->elems.clear(); sh->samplers.clear();
 	for ( auto &u : rs.uniforms ) sh->elems.push_back( { u.name, u.offset, u.size, u.count, u.glType } );
-	for ( auto &t : rs.samplers ) sh->samplers.push_back( { t.name, t.binding - 1, t.glType } );
+	for ( auto &t : rs.samplers ) sh->samplers.push_back( { t.name, (int)sh->samplers.size(), t.glType, t.binding } );
+	sh->blocks = rs.blocks;
 	sh->ins = rs.ins; sh->outs = rs.outs; sh->inLocs = rs.inLocs;
 	sh->valid = true;
 }
@@ -1844,6 +2151,23 @@ static void DecodeBlock( int kind, const uint8_t *b, uint8_t out[16][4] )
 	for ( int k = 0; k < 6; k++ ) bits |= (uint64_t)b[2 + k] << ( 8 * k );
 	for ( int i = 0; i < 16; i++ ) out[i][3] = a[( bits >> ( 3 * i ) ) & 7];
 }
+static int CompressedKind( GLenum ifmt );
+static size_t CompressedBytes( GLenum ifmt, int w, int h ) { return (size_t)( ( w + 3 ) / 4 ) * ( ( h + 3 ) / 4 ) * ( CompressedKind( ifmt ) == 1 ? 8 : 16 ); }
+// цепочка уровней для изменяемой текстуры, у которой её ещё нет; уровень 0 сохраняется
+static bool TexGrow( Texture *t )
+{
+	if ( t->levels > 1 || t->depth || t->fixedSize || !t->mem ) return t->levels > 1;
+	const int full = FullChain( t->w, t->h, t->deep );
+	if ( full < 2 ) return false;
+	Texture old = *t;
+	t->mem = NULL;
+	if ( !TexAlloc( t, old.w, old.h, old.layers, old.deep, full ) ) { *t = old; return false; }
+	for ( int z = 0; z < t->Slices( 0 ); z++ )
+		for ( int y = 0; y < t->h; y++ )
+			memcpy( (uint8_t *)t->mem + t->At( 0, z ) + (size_t)y * t->mipPitch[0] * t->bpe, (uint8_t *)old.mem + old.At( 0, z ) + (size_t)y * old.mipPitch[0] * t->bpe, (size_t)t->w * t->bpe );
+	GpuFreeLater( old.mem, old.bytes );
+	return true;
+}
 static int CompressedKind( GLenum ifmt )
 {
 	switch ( ifmt )
@@ -1852,13 +2176,16 @@ static int CompressedKind( GLenum ifmt )
 	case 0x83F2: case 0x8C4E: return 2;									// DXT3
 	case 0x83F3: case 0x8C4F: return 3;									// DXT5
 	}
+	static int s_said;
+	if ( s_said++ < 5 ) ps4glLog( "ps4gl: compressed format %x is not supported", ifmt );
 	return 0;															// RoStation: ETC и ASTC не распаковываются
 }
 // распаковать прямоугольник блоков в текстуру RGBA8 (x0, y0 — в пикселях, кратны 4)
-static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, const uint8_t *src, size_t size, int level = 0 )
+static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, const uint8_t *src, size_t size, int level = 0, int slice = 0 )
 {
 	if ( level < 0 || level >= t->levels ) return;
-	uint8_t *dstBase = (uint8_t *)t->mem + t->mipOff[level];
+	if ( slice < 0 || slice >= t->Slices( level ) ) return;
+	uint8_t *dstBase = (uint8_t *)t->mem + t->At( level, slice );
 	int dPitch = t->mipPitch[level], dW = t->mipW[level], dH = t->mipH[level];
 	int bw = ( w + 3 ) / 4, bh = ( h + 3 ) / 4, bb = kind == 1 ? 8 : 16;
 	std::vector<uint8_t> rows( (size_t)bw * 4 * 4 * 4 );
@@ -1882,33 +2209,41 @@ static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, cons
 		}
 	}
 }
-void glCompressedTexImage2D( GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint, GLsizei size, const void *data )
+// Место под уровень: у уровня 0 память выделяется заново, остальные должны подойти к нему.
+static bool TexLevel( Texture *t, int level, int w, int h, int layers, int deep )
 {
-		Texture *t = BoundTex( target );
-	if ( !CompressedKind( ifmt ) ) { GlError( GL_INVALID_ENUM ); return; }
-	if ( t && level > 0 )
-	{
-		if ( t->mem && level < t->levels && w == t->mipW[level] && h == t->mipH[level] && t->bpe == 4 )
-		{
-			const uint8_t *src = UnpackSource( data );
-			if ( src ) { DecodeInto( t, CompressedKind( ifmt ), 0, 0, w, h, src, (size_t)size, level ); t->filled |= 1u << level; }
-		}
-		return;
-	}
-	if ( !t || level != 0 ) return;
-	TexChooseFormat( t, ( ifmt >= 0x8C4C && ifmt <= 0x8C4F ) ? 0x8C43 : GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE );
-	if ( !TexAlloc( t, w, h ) ) return;
+	if ( t->fixedSize ) { GlError( GL_INVALID_OPERATION ); return false; }
+	if ( level == 0 ) return TexAlloc( t, w, h, layers, deep );
+	if ( !t->mem ) return false;
+	if ( level >= t->levels && !TexGrow( t ) ) return false;
+	return level < t->levels && w == t->mipW[level] && h == t->mipH[level] && ( t->kind != TEX_3D || deep == t->mipD[level] );
+}
+static void CompressedLevel( GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLsizei d, GLsizei size, const void *data )
+{
+	int face = 0;
+	const int k = KindOf( target, &face ), kind = CompressedKind( ifmt );
+	Texture *t = BoundTex( target );
+	if ( !kind ) { GlError( GL_INVALID_ENUM ); return; }
+	if ( !t || level < 0 || w <= 0 || h <= 0 ) return;
+	if ( level == 0 ) TexSizedFormat( t, ifmt >= 0x8C4C && ifmt <= 0x8C4F ? 0x8C43 : 0x8058 );
+	if ( !TexLevel( t, level, w, h, k == TEX_CUBE ? 6 : k == TEX_ARRAY ? d : 1, k == TEX_3D ? d : 1 ) ) return;
 	const uint8_t *src = UnpackSource( data );
 	if ( !src ) return;
-	DecodeInto( t, CompressedKind( ifmt ), 0, 0, w, h, src, (size_t)size );
+	const size_t one = CompressedBytes( ifmt, w, h );
+	for ( int z = 0; z < d && one * ( z + 1 ) <= (size_t)size; z++ ) DecodeInto( t, kind, 0, 0, w, h, src + one * z, one, level, face + z );
+	t->filled |= 1u << level;
 }
+void glCompressedTexImage2D( GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint, GLsizei size, const void *data ) { CompressedLevel( target, level, ifmt, w, h, 1, size, data ); }
+void glCompressedTexImage3D( GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLsizei d, GLint, GLsizei size, const void *data ) { CompressedLevel( target, level, ifmt, w, h, d, size, data ); }
 // RoStation
 void glCompressedTexSubImage2D( GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum ifmt, GLsizei size, const void *data )
 {
+	int face = 0;
+	KindOf( target, &face );
 	const int kind = CompressedKind( ifmt );
 	if ( !kind ) { GlError( GL_INVALID_ENUM ); return; }
 	Texture *t = BoundTex( target );
-	if ( !t || !t->mem || t->bpe != 4 || t->block != 1 || t->depth ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( !t || !t->mem || t->dfmt != 10 || t->block != 1 || t->depth ) { GlError( GL_INVALID_OPERATION ); return; }
 	if ( level < 0 || x < 0 || y < 0 || w < 0 || h < 0 || size != ( w + 3 ) / 4 * ( ( h + 3 ) / 4 ) * ( kind == 1 ? 8 : 16 ) ) { GlError( GL_INVALID_VALUE ); return; }
 	if ( level >= t->levels ) return;								// таких мелких уровней здесь нет
 	const int lw = t->mipW[level], lh = t->mipH[level];
@@ -1916,15 +2251,30 @@ void glCompressedTexSubImage2D( GLenum target, GLint level, GLint x, GLint y, GL
 	if ( ( x | y ) & 3 || ( w & 3 && x + w != lw ) || ( h & 3 && y + h != lh ) ) { GlError( GL_INVALID_OPERATION ); return; }
 	const uint8_t *src = UnpackSource( data );
 	if ( !src ) return;
-	DecodeInto( t, kind, x, y, w, h, src, (size_t)size, level );
+	DecodeInto( t, kind, x, y, w, h, src, (size_t)size, level, face );
 	if ( level > 0 && !x && !y && w == lw && h == lh ) t->filled |= 1u << level;
+}
+void glCompressedTexSubImage3D( GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum ifmt, GLsizei size, const void *data )
+{
+	const int kind = CompressedKind( ifmt );
+	if ( !kind ) { GlError( GL_INVALID_ENUM ); return; }
+	Texture *t = BoundTex( target );
+	if ( !t || !t->mem || t->dfmt != 10 || t->depth ) { GlError( GL_INVALID_OPERATION ); return; }
+	const size_t one = CompressedBytes( ifmt, w, h );
+	if ( level < 0 || x < 0 || y < 0 || z < 0 || w < 0 || h < 0 || d < 0 || one * d != (size_t)size || ( x | y ) & 3 ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( level >= t->levels ) return;
+	if ( x + w > t->mipW[level] || y + h > t->mipH[level] || z + d > t->Slices( level ) ) { GlError( GL_INVALID_VALUE ); return; }
+	const uint8_t *src = UnpackSource( data );
+	if ( !src ) return;
+	for ( int i = 0; i < d; i++ ) DecodeInto( t, kind, x, y, w, h, src + one * i, one, level, z + i );
+	t->filled |= 1u << level;
 }
 // через память процессора: верно, но с ожиданием видеокарты
 void glReadPixels( GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, void *px );
 void glCopyTexSubImage2D( GLenum target, GLint level, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h )
 {
 	Texture *t = BoundTex( target );
-	if ( !t || !t->mem || t->block != 1 || t->depth ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( !t || !t->mem || t->block != 1 || t->depth || t->dfmt != 10 ) { GlError( GL_INVALID_OPERATION ); return; }
 	if ( level < 0 || xo < 0 || yo < 0 || w < 0 || h < 0 ) { GlError( GL_INVALID_VALUE ); return; }
 	if ( level >= t->levels ) return;
 	if ( xo + w > t->mipW[level] || yo + h > t->mipH[level] ) { GlError( GL_INVALID_VALUE ); return; }
@@ -1943,6 +2293,8 @@ void glCopyTexSubImage2D( GLenum target, GLint level, GLint xo, GLint yo, GLint 
 	const GLuint pack = s_boundBuffer[2], unpack = s_boundBuffer[3];
 	const int pa = s_packAlign, ua = (int)s_unpackAlign;
 	s_glError = 0; s_boundBuffer[2] = s_boundBuffer[3] = 0; s_packAlign = 4; s_unpackAlign = 4;
+	GLint row[5] = { s_unpackRow, s_unpackImage, s_skipPixels, s_skipRows, s_skipImages };
+	s_unpackRow = s_unpackImage = s_skipPixels = s_skipRows = s_skipImages = 0;
 	glReadPixels( x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data() );
 	if ( !s_glError )
 	{
@@ -1950,9 +2302,9 @@ void glCopyTexSubImage2D( GLenum target, GLint level, GLint xo, GLint yo, GLint 
 		if ( level > 0 && !xo && !yo && w == t->mipW[level] && h == t->mipH[level] ) t->filled |= 1u << level;
 	}
 	s_boundBuffer[2] = pack; s_boundBuffer[3] = unpack; s_packAlign = pa; s_unpackAlign = ua;
+	s_unpackRow = row[0]; s_unpackImage = row[1]; s_skipPixels = row[2]; s_skipRows = row[3]; s_skipImages = row[4];
 	if ( before ) s_glError = before;
 }
-void glCompressedTexImage3D( GLenum, GLint, GLenum, GLsizei, GLsizei, GLsizei, GLint, GLsizei, const void * ) { }
 void glCopyBufferSubData( GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr size )
 {
 	Buffer *r = FindBuffer( s_boundBuffer[BufferSlot( rt )] ), *w = FindBuffer( s_boundBuffer[BufferSlot( wt )] );
@@ -1976,6 +2328,7 @@ GLuint glCreateShader( GLenum type )
 	s_shaders[id] = sh;
 	return id;
 }
+static std::vector<GLuint> s_freeBuffers;			// номеров всего 65535: удалённые используются снова
 void glDeleteBuffers( GLsizei n, const GLuint *ids )
 {
 	for ( GLsizei i = 0; i < n; i++ )
@@ -1986,9 +2339,20 @@ void glDeleteBuffers( GLsizei n, const GLuint *ids )
 		// удалённый буфер отвязывается от текущих привязок и от текущего VAO
 		for ( GLuint &bound : s_boundBuffer ) if ( bound == ids[i] ) bound = 0;
 		for ( Attrib &a : s_attr ) if ( a.buffer == ids[i] ) a.buffer = 0;
+		for ( UniformRange &r : s_uniformBuffers ) if ( r.buffer == ids[i] ) r = {};
+		if ( b ) s_freeBuffers.push_back( ids[i] );
 	}
 }
-void glDeleteFramebuffers( GLsizei n, const GLuint *ids ) { for ( GLsizei i = 0; i < n; i++ ) s_fbos.erase( ids[i] ); }
+void glDeleteFramebuffers( GLsizei n, const GLuint *ids )
+{
+	for ( GLsizei i = 0; i < n; i++ )
+	{
+		if ( !ids[i] ) continue;
+		s_fbos.erase( ids[i] );
+		if ( s_drawFbo == ids[i] ) { s_drawFbo = 0; s_fbChanged = true; }
+		if ( s_readFbo == ids[i] ) s_readFbo = 0;
+	}
+}
 void glDeleteProgram( GLuint id )
 {
 	auto it = s_programs.find( id );
@@ -2009,7 +2373,14 @@ void glDeleteRenderbuffers( GLsizei n, const GLuint *ids )
 		s_rbs.erase( it );
 	}
 }
-void glDeleteSamplers( GLsizei, const GLuint * ) {}
+void glDeleteSamplers( GLsizei n, const GLuint *ids )
+{
+	for ( GLsizei i = 0; i < n; i++ )
+	{
+		s_samplers.erase( ids[i] );
+		for ( GLuint &b : s_boundSampler ) if ( ids[i] && b == ids[i] ) b = 0;
+	}
+}
 void glDeleteShader( GLuint id )
 {
 	// не удаляем, пока на шейдер ссылается хоть одна программа
@@ -2019,7 +2390,6 @@ void glDeleteShader( GLuint id )
 	ShaderFree( it->second );
 	s_shaders.erase( it );
 }
-void glDeleteSync( GLsync ) {}
 void glDeleteTextures( GLsizei n, const GLuint *ids )
 {
 	for ( GLsizei i = 0; i < n; i++ )
@@ -2029,7 +2399,7 @@ void glDeleteTextures( GLsizei n, const GLuint *ids )
 		if ( it->second->mem ) GpuFreeLater( it->second->mem, it->second->bytes );
 		delete it->second;
 		s_textures.erase( it );
-		for ( int u = 0; u < 32; u++ ) if ( s_bound2D[u] == ids[i] ) s_bound2D[u] = 0;
+		for ( auto &kind : s_bound ) for ( GLuint &b : kind ) if ( b == ids[i] ) b = 0;
 	}
 }
 void glDeleteVertexArrays( GLsizei n, const GLuint *ids )
@@ -2048,39 +2418,57 @@ void glDepthRangef( GLfloat n, GLfloat f ) { s_depthNear = n; s_depthFar = f; }
 void glDetachShader( GLuint, GLuint ) {}		// связь нужна программе и после glLinkProgram
 void glDisable( GLenum cap ) { if ( !CapOk( cap ) ) GlError( GL_INVALID_ENUM ); s_enabled[CapSlot( cap )] = GL_FALSE; }
 void glDisableVertexAttribArray( GLuint i ) { if ( i < 16 ) s_attr[i].enabled = false; else GlError( GL_INVALID_VALUE ); }
-void glDrawArrays( GLenum mode, GLint first, GLsizei count )
+void glDrawArrays( GLenum mode, GLint first, GLsizei count ) { DrawCommon( mode, count, false, 0, NULL, 0, first ); }
+void glDrawArraysInstanced( GLenum mode, GLint first, GLsizei count, GLsizei instances ) { DrawCommon( mode, count, false, 0, NULL, 0, first, instances ); }
+void glDrawElementsInstanced( GLenum mode, GLsizei count, GLenum type, const void *idx, GLsizei instances ) { DrawCommon( mode, count, true, type, idx, 0, 0, instances ); }
+void glDrawBuffers( GLsizei n, const GLenum *bufs )
 {
-		DrawCommon( mode, count, false, 0, NULL, 0, first );
-	if ( s_drawFbo == 0 ) s_frameDrawsFb0++;
+	if ( n < 0 || n > MAX_COLORS || !bufs ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( !s_drawFbo ) return;								// у экрана цвет один и включён всегда
+	uint8_t mask = 0;
+	for ( GLsizei i = 0; i < n; i++ )
+	{
+		if ( !bufs[i] ) continue;
+		if ( bufs[i] != GL_COLOR_ATTACHMENT0 + (GLenum)i ) { GlError( GL_INVALID_OPERATION ); return; }
+		mask |= 1u << i;
+	}
+	s_fbos[s_drawFbo].draw = mask;
 }
-void glDrawBuffers( GLsizei, const GLenum * ) { }
-void glDrawRangeElements( GLenum mode, GLuint, GLuint, GLsizei count, GLenum type, const void *idx )
-{
-		DrawCommon( mode, count, true, type, idx, 0, 0 );
-	if ( s_drawFbo == 0 ) s_frameDrawsFb0++;
-}
+void glDrawRangeElements( GLenum mode, GLuint, GLuint, GLsizei count, GLenum type, const void *idx ) { DrawCommon( mode, count, true, type, idx, 0, 0 ); }
 void glEnable( GLenum cap ) { if ( !CapOk( cap ) ) GlError( GL_INVALID_ENUM ); s_enabled[CapSlot( cap )] = GL_TRUE; }
 void glEnableVertexAttribArray( GLuint i ) { if ( i < 16 ) s_attr[i].enabled = true; else GlError( GL_INVALID_VALUE ); }
 void glEndQuery( GLenum ) {}
-GLsync glFenceSync( GLenum, GLbitfield ) { return (GLsync)(uintptr_t)1; }
-void glFinish( void ) {}
+// Команды кадра уходят видеокарте при показе, а очередь на показ — не длиннее одного кадра:
+// ограждение из кадра N выполнено, когда начался кадр N + 2 (или после SubmitAndWait).
+struct Fence { uint64_t id; int frame; };
+static bool FenceReady( const Fence *f ) { return f->id <= s_fenceDone || f->frame <= s_frameNo - 2; }
+GLsync glFenceSync( GLenum, GLbitfield ) { return (GLsync)new Fence{ ++s_fenceLast, s_frameNo }; }
+void glFinish( void ) { if ( s_video >= 0 && CmdRoom( 1024 ) ) SubmitAndWait(); }
 void glFlush( void ) {}
 void glFlushMappedBufferRange( GLenum, GLintptr, GLsizeiptr ) {}
-void glFramebufferRenderbuffer( GLenum target, GLenum att, GLenum, GLuint rb )
+static void Attach( GLenum target, GLenum att, const Attachment &a )
 {
-		GLuint fb = target == 0x8CA8 ? s_readFbo : s_drawFbo;
-	if ( !fb ) return;
+	const GLuint fb = target == 0x8CA8 ? s_readFbo : s_drawFbo;
+	if ( !fb ) { GlError( GL_INVALID_OPERATION ); return; }
 	Fbo &f = s_fbos[fb];
-	if ( att == GL_COLOR_ATTACHMENT0 ) { f.color = rb; f.colorRb = true; }
-	else if ( att == GL_DEPTH_ATTACHMENT || att == 0x821A ) { f.depth = rb; f.depthRb = true; }	// DEPTH_STENCIL
+	s_fbChanged = true;
+	if ( att >= GL_COLOR_ATTACHMENT0 && att < GL_COLOR_ATTACHMENT0 + MAX_COLORS ) f.color[att - GL_COLOR_ATTACHMENT0] = a;
+	else if ( att == GL_DEPTH_ATTACHMENT || att == 0x821A ) f.depth = a;		// DEPTH_STENCIL
+	else if ( att != 0x8D20 ) GlError( GL_INVALID_ENUM );						// трафарет живёт вместе с глубиной
 }
-void glFramebufferTexture2D( GLenum target, GLenum att, GLenum, GLuint tex, GLint )
+void glFramebufferRenderbuffer( GLenum target, GLenum att, GLenum, GLuint rb ) { Attachment a; a.name = rb; a.rb = true; Attach( target, att, a ); }
+void glFramebufferTexture2D( GLenum target, GLenum att, GLenum texTarget, GLuint tex, GLint level )
 {
-		GLuint fb = target == 0x8CA8 ? s_readFbo : s_drawFbo;
-	if ( !fb ) return;
-	Fbo &f = s_fbos[fb];
-	if ( att == GL_COLOR_ATTACHMENT0 ) { f.color = tex; f.colorRb = false; }
-	else if ( att == GL_DEPTH_ATTACHMENT || att == 0x821A ) { f.depth = tex; f.depthRb = false; }
+	Attachment a;
+	a.name = tex; a.level = level;
+	KindOf( texTarget, &a.slice );
+	Attach( target, att, a );
+}
+void glFramebufferTextureLayer( GLenum target, GLenum att, GLuint tex, GLint level, GLint layer )
+{
+	Attachment a;
+	a.name = tex; a.level = level; a.slice = layer;
+	Attach( target, att, a );
 }
 void glFrontFace( GLenum m ) { s_frontFace = m; }
 static void GenNames( GLsizei n, GLuint *ids )
@@ -2094,6 +2482,7 @@ void glGenBuffers( GLsizei n, GLuint *ids )
 		if ( n < 0 ) { GlError( GL_INVALID_VALUE ); return; }
 	for ( GLsizei i = 0; i < n; i++ )
 	{
+		if ( !s_freeBuffers.empty() ) { ids[i] = s_freeBuffers.back(); s_freeBuffers.pop_back(); continue; }
 		if ( s_nextBuffer >= 65536 ) { ps4glLog( "ps4gl: more than 65535 buffers" ); ids[i] = 0; continue; }
 		ids[i] = s_nextBuffer++;
 	}
@@ -2109,23 +2498,63 @@ void glGenVertexArrays( GLsizei n, GLuint *ids )
 	for ( GLsizei i = 0; i < n; i++ ) s_vaos[ids[i]];
 }
 void glGetIntegerv( GLenum pname, GLint *v );
-void glGetBooleanv( GLenum pname, GLboolean *v ) { GLint i = 0; glGetIntegerv( pname, &i ); if ( v ) *v = i ? GL_TRUE : GL_FALSE; }
+void glGetBooleanv( GLenum pname, GLboolean *v ) { GLint i[8] = {}; glGetIntegerv( pname, i ); if ( v ) *v = i[0] ? GL_TRUE : GL_FALSE; }
 GLenum glGetError( void ) { GLenum e = s_glError; s_glError = GL_NO_ERROR; return e; }
-void glGetFloatv( GLenum pname, GLfloat *v ) { GLint i = 0; glGetIntegerv( pname, &i ); if ( v ) *v = (GLfloat)i; }
+void glGetFloatv( GLenum pname, GLfloat *v ) { GLint i[8] = {}; glGetIntegerv( pname, i ); if ( v ) *v = (GLfloat)i[0]; }
 void glGetFramebufferAttachmentParameteriv( GLenum, GLenum, GLenum, GLint *v ) { if ( v ) *v = 0; }
+const GLubyte *glGetString( GLenum name );
+const GLubyte *glGetStringi( GLenum name, GLuint i )
+{
+	static std::vector<std::string> list;
+	if ( list.empty() )
+	{
+		std::string one;
+		for ( const char *p = (const char *)glGetString( GL_EXTENSIONS );; p++ )
+		{
+			if ( *p && *p != ' ' ) { one += *p; continue; }
+			if ( !one.empty() ) list.push_back( one );
+			one.clear();
+			if ( !*p ) break;
+		}
+	}
+	if ( name != GL_EXTENSIONS || i >= list.size() ) { if ( name == GL_NUM_EXTENSIONS_ ) return (const GLubyte *)list.size(); GlError( GL_INVALID_VALUE ); return NULL; }
+	return (const GLubyte *)list[i].c_str();
+}
+void glGetInteger64v( GLenum pname, GLint64 *v ) { GLint i[4] = {}; glGetIntegerv( pname, i ); if ( v ) *v = i[0]; }
 void glGetIntegerv( GLenum pname, GLint *v )
 {
 	if ( !v ) return;
 	switch ( pname )
 	{
+	case 0x84FF: *v = 16; return;											// MAX_TEXTURE_MAX_ANISOTROPY
+	case 0x8A2B: case 0x8A2D: *v = 12; return;								// MAX_VERTEX/FRAGMENT_UNIFORM_BLOCKS
+	case 0x8A2E: *v = 24; return;											// MAX_COMBINED_UNIFORM_BLOCKS
+	case 0x8A2F: *v = 24; return;											// MAX_UNIFORM_BUFFER_BINDINGS
+	case 0x8A30: *v = 16384; return;										// MAX_UNIFORM_BLOCK_SIZE
+	case 0x8A34: *v = 256; return;											// UNIFORM_BUFFER_OFFSET_ALIGNMENT
+	case 0x8B4A: case 0x8B49: *v = 4096; return;							// MAX_VERTEX/FRAGMENT_UNIFORM_COMPONENTS
+	case 0x9122: *v = 64; return;											// MAX_VERTEX_OUTPUT_COMPONENTS
+	case 0x9125: *v = 60; return;											// MAX_FRAGMENT_INPUT_COMPONENTS
+	case 0x8CAA: *v = (GLint)s_readFbo; return;								// READ_FRAMEBUFFER_BINDING
+	case GL_RENDERBUFFER_BINDING: *v = (GLint)s_boundRb; return;
+	case GL_CURRENT_PROGRAM: *v = (GLint)s_curProgram; return;
+	case GL_ACTIVE_TEXTURE: *v = (GLint)( GL_TEXTURE0 + s_activeUnit ); return;
+	case GL_TEXTURE_BINDING_2D: *v = (GLint)s_bound[TEX_2D][s_activeUnit & 31]; return;
+	case GL_TEXTURE_BINDING_CUBE_MAP: *v = (GLint)s_bound[TEX_CUBE][s_activeUnit & 31]; return;
+	case GL_SCISSOR_BOX: memcpy( v, s_scissor, sizeof( s_scissor ) ); return;
+	case GL_MAX_VIEWPORT_DIMS: v[0] = v[1] = 8192; return;
+	case GL_SUBPIXEL_BITS: *v = 8; return;
+	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: case GL_ALPHA_BITS: case GL_STENCIL_BITS: *v = 8; return;
+	case GL_DEPTH_BITS: *v = 32; return;
+	case GL_NUM_COMPRESSED_TEXTURE_FORMATS: *v = 8; return;
+	case GL_COMPRESSED_TEXTURE_FORMATS: { static const GLint f[8] = { 0x83F0, 0x83F1, 0x83F2, 0x83F3, 0x8C4C, 0x8C4D, 0x8C4E, 0x8C4F }; memcpy( v, f, sizeof( f ) ); return; }
 	case GL_MAX_TEXTURE_SIZE: case GL_MAX_RENDERBUFFER_SIZE: case GL_MAX_CUBE_MAP_TEXTURE_SIZE: *v = 8192; return;
 	case GL_MAX_3D_TEXTURE_SIZE_: *v = 2048; return;
 	case GL_MAX_ARRAY_TEXTURE_LAYERS_: *v = 256; return;
 	case GL_MAX_VERTEX_ATTRIBS: *v = 16; return;
 	case GL_MAX_TEXTURE_IMAGE_UNITS: case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS: *v = 16; return;
 	case GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS: *v = 32; return;
-	case GL_MAX_VERTEX_UNIFORM_VECTORS: *v = 256; return;
-	case GL_MAX_FRAGMENT_UNIFORM_VECTORS: *v = 224; return;
+	case GL_MAX_VERTEX_UNIFORM_VECTORS: case GL_MAX_FRAGMENT_UNIFORM_VECTORS: *v = 1024; return;
 	case GL_MAX_VARYING_VECTORS: *v = 16; return;
 	case GL_MAX_SAMPLES_: *v = 1; return;
 	case GL_MAX_DRAW_BUFFERS_: case GL_MAX_COLOR_ATTACHMENTS_: *v = 4; return;
@@ -2133,7 +2562,7 @@ void glGetIntegerv( GLenum pname, GLint *v )
 	case GL_MINOR_VERSION_: *v = 0; return;
 	case GL_FRAMEBUFFER_BINDING_: *v = (GLint)s_drawFbo; return;
 	case GL_VIEWPORT: memcpy( v, s_viewport, sizeof( s_viewport ) ); return;
-	case GL_NUM_EXTENSIONS_: *v = 0; return;
+	case GL_NUM_EXTENSIONS_: glGetStringi( GL_EXTENSIONS, 0 ); *v = (GLint)(uintptr_t)glGetStringi( GL_NUM_EXTENSIONS_, 0 ); return;
 	case 0x85B5: *v = (GLint)s_curVao; return;				// VERTEX_ARRAY_BINDING
 	case GL_ARRAY_BUFFER_BINDING: *v = (GLint)s_boundBuffer[0]; return;
 	case GL_ELEMENT_ARRAY_BUFFER_BINDING: *v = (GLint)s_boundBuffer[1]; return;
@@ -2151,11 +2580,15 @@ void glGetProgramiv( GLuint id, GLenum pname, GLint *v )
 	*v = 0;
 	if ( pname == GL_LINK_STATUS || pname == GL_VALIDATE_STATUS )
 		*v = s_programs.count( id ) && s_programs[id]->linked ? 1 : 0;
+	else if ( pname == 0x8A36 /* ACTIVE_UNIFORM_BLOCKS */ && s_programs.count( id ) ) *v = (GLint)s_programs[id]->blocks.size();
 	else if ( pname == 0x8B86 /* ACTIVE_UNIFORMS */ && s_programs.count( id ) ) *v = (GLint)s_programs[id]->uniforms.size();
 	else if ( pname == 0x8B87 /* ACTIVE_UNIFORM_MAX_LENGTH */ && s_programs.count( id ) )
 		for ( auto &u : s_programs[id]->uniforms ) if ( (GLint)u.name.size() + 4 > *v ) *v = (GLint)u.name.size() + 4;	// "[0]" и нуль
 }
+// Запросы отвечают сразу: «что-то нарисовано». Это безопасный ответ для GL_ANY_SAMPLES_PASSED.
 void glGetQueryObjectuiv( GLuint, GLenum, GLuint *v ) { if ( v ) *v = 1; }
+void glGetQueryObjectiv( GLuint, GLenum, GLint *v ) { if ( v ) *v = 1; }
+void glGetQueryiv( GLenum, GLenum, GLint *v ) { if ( v ) *v = 0; }
 void glGetShaderInfoLog( GLuint id, GLsizei cap, GLsizei *len, GLchar *log )
 {
 	int n = 0;
@@ -2185,12 +2618,10 @@ const GLubyte *glGetString( GLenum name )
 		       "GL_OES_texture_float_linear GL_OES_texture_half_float_linear GL_OES_vertex_half_float GL_OES_element_index_uint "
 		       "GL_EXT_texture_compression_dxt1 GL_EXT_texture_compression_dxt3 GL_EXT_texture_compression_dxt5 "
 		       "GL_EXT_texture_compression_s3tc GL_EXT_texture_storage GL_OES_standard_derivatives GL_EXT_shader_texture_lod "
-		       "GL_OES_texture_stencil8 GL_EXT_color_buffer_float GL_EXT_draw_instanced GL_EXT_instanced_arrays "
-		       "GL_OES_vertex_array_object ";
+		       "GL_EXT_color_buffer_float GL_EXT_draw_instanced GL_OES_vertex_array_object";
 	default: return (const GLubyte *)"";
 	}
 }
-void glGetSynciv( GLsync, GLenum pname, GLsizei, GLsizei *len, GLint *v ) { if ( len ) *len = 1; if ( v ) *v = pname == GL_SYNC_STATUS_ ? GL_SIGNALED_ : 0; }
 GLint glGetUniformLocation( GLuint prog, const GLchar *name )
 {
 	if ( !name || !s_programs.count( prog ) ) return -1;
@@ -2242,12 +2673,43 @@ void *glMapBufferRange( GLenum target, GLintptr off, GLsizeiptr len, GLbitfield 
 }
 void glPixelStorei( GLenum p, GLint v )
 {
+	if ( v < 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	switch ( p )
+	{
+	case 0x0CF2: s_unpackRow = v; return; case 0x0CF3: s_skipRows = v; return; case 0x0CF4: s_skipPixels = v; return;	// UNPACK_ROW_LENGTH, SKIP_ROWS, SKIP_PIXELS
+	case 0x806D: s_skipImages = v; return; case 0x806E: s_unpackImage = v; return;										// UNPACK_SKIP_IMAGES, IMAGE_HEIGHT
+	}
 	if ( p != GL_UNPACK_ALIGNMENT && p != GL_PACK_ALIGNMENT ) return;
 	if ( v != 1 && v != 2 && v != 4 && v != 8 ) { GlError( GL_INVALID_VALUE ); return; }
 	if ( p == GL_PACK_ALIGNMENT ) s_packAlign = v; else s_unpackAlign = v;
 }
 void glPolygonOffset( GLfloat factor, GLfloat units ) { s_polyFactor = factor; s_polyUnits = units; }
-void glReadBuffer( GLenum ) {}
+void glReadBuffer( GLenum b )
+{
+	if ( !s_readFbo ) return;
+	if ( b && ( b < GL_COLOR_ATTACHMENT0 || b >= GL_COLOR_ATTACHMENT0 + MAX_COLORS ) ) { GlError( GL_INVALID_ENUM ); return; }
+	s_fbos[s_readFbo].read = b ? (int)( b - GL_COLOR_ATTACHMENT0 ) : -1;
+}
+void glClearBufferfv( GLenum buffer, GLint i, const GLfloat *v )
+{
+	if ( buffer == 0x1800 && i >= 0 && i < MAX_COLORS ) { DoClear( GL_COLOR_BUFFER_BIT, i, v ); return; }		// COLOR
+	if ( buffer == 0x1801 && i == 0 ) { const float d = s_clearDepth; s_clearDepth = v[0]; DoClear( GL_DEPTH_BUFFER_BIT ); s_clearDepth = d; return; }	// DEPTH
+	GlError( GL_INVALID_VALUE );
+}
+void glClearBufferiv( GLenum buffer, GLint i, const GLint *v )
+{
+	if ( buffer != 0x1802 || i ) { GlError( GL_INVALID_VALUE ); return; }		// только STENCIL: целых цветов нет
+	const int st = s_clearStencil; s_clearStencil = v[0]; DoClear( GL_STENCIL_BUFFER_BIT ); s_clearStencil = st;
+}
+void glClearBufferfi( GLenum buffer, GLint i, GLfloat depth, GLint stencil )
+{
+	if ( buffer != 0x84F9 || i ) { GlError( GL_INVALID_VALUE ); return; }		// DEPTH_STENCIL
+	const float d = s_clearDepth; const int st = s_clearStencil;
+	s_clearDepth = depth; s_clearStencil = stencil;
+	DoClear( GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+	s_clearDepth = d; s_clearStencil = st;
+}
+void glInvalidateFramebuffer( GLenum, GLsizei, const GLenum * ) {}			// только подсказка
 // Читает цель glBindFramebuffer( GL_READ_FRAMEBUFFER ). Кадр копится до показа, поэтому сначала
 // отправляем нарисованное и ждём видеокарту: вызов медленный, для скриншотов и проверок.
 void glReadPixels( GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, void *px )
@@ -2314,14 +2776,9 @@ void glRenderbufferStorageMultisample( GLenum, GLsizei, GLenum ifmt, GLsizei w, 
 	TexChooseFormat( t, ifmt, depth ? 0x1902 : GL_RGBA, GL_UNSIGNED_BYTE );
 	TexAlloc( t, w, h );
 }
-void glSamplerParameterf( GLuint, GLenum, GLfloat ) {}		// LOD/анизотропия — позже
-void glSamplerParameterfv( GLuint, GLenum, const GLfloat * ) {}
-void glSamplerParameteri( GLuint smp, GLenum p, GLint v )
-{
-	SamplerObj &o = s_samplers[smp];
-	if ( p == GL_TEXTURE_WRAP_S ) o.wrapS = v; else if ( p == GL_TEXTURE_WRAP_T ) o.wrapT = v;
-	else if ( p == GL_TEXTURE_MIN_FILTER ) o.minF = v; else if ( p == GL_TEXTURE_MAG_FILTER ) o.magF = v;
-}
+void glSamplerParameterf( GLuint smp, GLenum p, GLfloat v ) { if ( !SamplerSet( s_samplers[smp], p, v ) ) GlError( GL_INVALID_ENUM ); }
+void glSamplerParameterfv( GLuint smp, GLenum p, const GLfloat *v ) { if ( v ) glSamplerParameterf( smp, p, v[0] ); }
+void glSamplerParameteri( GLuint smp, GLenum p, GLint v ) { glSamplerParameterf( smp, p, (GLfloat)v ); }
 void glScissor( GLint x, GLint y, GLsizei w, GLsizei h )
 {
 	if ( w < 0 || h < 0 ) { GlError( GL_INVALID_VALUE ); return; }
@@ -2349,46 +2806,90 @@ void glShaderSource( GLuint id, GLsizei n, const GLchar *const *text, const GLin
 	to.clear();
 	for ( GLsizei i = 0; i < n; i++ ) if ( len && len[i] >= 0 ) to.append( text[i], len[i] ); else to.append( text[i] );
 }
-void glStencilFunc( GLenum f, GLint ref, GLuint mask ) { if ( f < 0x0200 || f > 0x0207 ) { GlError( GL_INVALID_ENUM ); return; } s_stFunc = f; s_stRef = ref; s_stRead = mask; }
-void glStencilFuncSeparate( GLenum, GLenum, GLint, GLuint ) {}
-void glStencilMask( GLuint m ) { s_stWrite = m; }
-void glStencilOp( GLenum fail, GLenum zfail, GLenum pass ) { s_stOps[0] = fail; s_stOps[1] = zfail; s_stOps[2] = pass; }
-void glStencilOpSeparate( GLenum, GLenum, GLenum, GLenum ) {}
-void glTexImage2D( GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint, GLenum fmt, GLenum type, const void *px )
+void glStencilFuncSeparate( GLenum face, GLenum f, GLint ref, GLuint mask )
 {
-		if ( target != GL_TEXTURE_2D ) { GlError( GL_INVALID_ENUM ); return; }		// кубические текстуры пока не поддержаны
-	if ( level < 0 || w < 0 || h < 0 || w > 8192 || h > 8192 ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( f < 0x0200 || f > 0x0207 ) { GlError( GL_INVALID_ENUM ); return; }
+	for ( int i = 0; i < 2; i++ ) if ( face == 0x0408 || face == ( i ? GL_BACK : GL_FRONT ) ) { s_st[i].func = f; s_st[i].ref = ref; s_st[i].read = mask; }
+}
+void glStencilFunc( GLenum f, GLint ref, GLuint mask ) { glStencilFuncSeparate( 0x0408, f, ref, mask ); }
+void glStencilMaskSeparate( GLenum face, GLuint m ) { for ( int i = 0; i < 2; i++ ) if ( face == 0x0408 || face == ( i ? GL_BACK : GL_FRONT ) ) s_st[i].write = m; }
+void glStencilMask( GLuint m ) { glStencilMaskSeparate( 0x0408, m ); }
+void glStencilOpSeparate( GLenum face, GLenum fail, GLenum zfail, GLenum pass )
+{
+	for ( int i = 0; i < 2; i++ ) if ( face == 0x0408 || face == ( i ? GL_BACK : GL_FRONT ) ) { s_st[i].ops[0] = fail; s_st[i].ops[1] = zfail; s_st[i].ops[2] = pass; }
+}
+void glStencilOp( GLenum fail, GLenum zfail, GLenum pass ) { glStencilOpSeparate( 0x0408, fail, zfail, pass ); }
+static void ImageLevel( GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLsizei d, GLenum fmt, GLenum type, const void *px )
+{
+	int face = 0;
+	const int k = KindOf( target, &face );
+	if ( k < 0 || target == 0x8513 ) { GlError( GL_INVALID_ENUM ); return; }
+	if ( level < 0 || w < 0 || h < 0 || d < 0 || w > 8192 || h > 8192 || d > 2048 ) { GlError( GL_INVALID_VALUE ); return; }
 	Texture *t = BoundTex( target );
-	if ( t && level > 0 )
+	if ( !t || !w || !h || !d ) return;
+	if ( level == 0 && !t->fixedSize ) TexChooseFormat( t, (GLenum)ifmt, fmt, type );
+	if ( !TexLevel( t, level, w, h, k == TEX_CUBE ? 6 : k == TEX_ARRAY ? d : 1, k == TEX_3D ? d : 1 ) ) return;
+	if ( px || s_boundBuffer[3] ) TexUpload( t, 0, 0, w, h, fmt, type, px, level, face, d );
+	t->filled |= 1u << level;
+}
+void glTexImage2D( GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint, GLenum fmt, GLenum type, const void *px ) { ImageLevel( target, level, ifmt, w, h, 1, fmt, type, px ); }
+void glTexImage3D( GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLsizei d, GLint, GLenum fmt, GLenum type, const void *px ) { ImageLevel( target, level, ifmt, w, h, d, fmt, type, px ); }
+static void Storage( GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsizei h, GLsizei d )
+{
+	const int k = KindOf( target );
+	if ( k < 0 ) { GlError( GL_INVALID_ENUM ); return; }
+	if ( levels < 1 || w < 1 || h < 1 || d < 1 || w > 8192 || h > 8192 || d > 2048 ) { GlError( GL_INVALID_VALUE ); return; }
+	Texture *t = BoundTex( target );
+	if ( !t || t->fixedSize ) { GlError( GL_INVALID_OPERATION ); return; }
+	const bool dxt = ( ifmt >= 0x83F0 && ifmt <= 0x83F3 ) || ( ifmt >= 0x8C4C && ifmt <= 0x8C4F );
+	if ( !TexSizedFormat( t, dxt ? ( ifmt >= 0x8C4C ? 0x8C43 : 0x8058 ) : ifmt == 0x93A1 ? 0x8058 : ifmt ) )
 	{
-		if ( t->mem && level < t->levels && w == t->mipW[level] && h == t->mipH[level] && ( px || s_boundBuffer[3] ) )
-		{
-			TexUpload( t, 0, 0, w, h, fmt, type, px, level );
-			t->filled |= 1u << level;
-		}
+		static int s_said;
+		if ( s_said++ < 5 ) ps4glLog( "ps4gl: glTexStorage: format %x is not supported", ifmt );
+		GlError( GL_INVALID_ENUM );
 		return;
 	}
-	if ( !t || level != 0 ) return;	// кубы и 3D — позже
-	TexChooseFormat( t, (GLenum)ifmt, fmt, type );
-	if ( !TexAlloc( t, w, h ) ) return;
-	if ( px || s_boundBuffer[3] ) TexUpload( t, 0, 0, w, h, fmt, type, px );
+	if ( ifmt == 0x93A1 ) { t->bgra = true; t->sel = SEL_BGRA; }				// BGRA8_EXT
+	if ( !TexAlloc( t, w, h, k == TEX_CUBE ? 6 : k == TEX_ARRAY ? d : 1, k == TEX_3D ? d : 1, levels ) ) return;
+	t->fixedSize = true;
+	t->filled = ( 1u << t->levels ) - 1;										// все уровни есть сразу
 }
-void glTexImage3D( GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void * ) { }
-void glTexParameterfv( GLenum target, GLenum p, const GLfloat *v ) { if ( v ) glTexParameteri( target, p, (GLint)v[0] ); }
+void glTexStorage2D( GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsizei h ) { Storage( target, levels, ifmt, w, h, 1 ); }
+void glTexStorage3D( GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsizei h, GLsizei d ) { Storage( target, levels, ifmt, w, h, d ); }
+void glTexParameterfv( GLenum target, GLenum p, const GLfloat *v ) { if ( v ) glTexParameterf( target, p, v[0] ); }
+void glTexParameterf( GLenum target, GLenum p, GLfloat v );
 void glTexParameteri( GLenum target, GLenum p, GLint v )
 {
 	Texture *t = BoundTex( target );
 	if ( !t ) return;
-	if ( p == GL_TEXTURE_WRAP_S ) t->wrapS = v; else if ( p == GL_TEXTURE_WRAP_T ) t->wrapT = v;
-	else if ( p == GL_TEXTURE_MIN_FILTER ) t->minF = v; else if ( p == GL_TEXTURE_MAG_FILTER ) t->magF = v;
+	switch ( p )
+	{
+	case 0x813C: t->baseLevel = v < 0 ? 0 : v; return;			// BASE_LEVEL
+	case 0x813D: t->maxLevel = v < 0 ? 0 : v; return;			// MAX_LEVEL
+	case 0x8E42: case 0x8E43: case 0x8E44: case 0x8E45:			// SWIZZLE_R..A
+	{
+		const uint32_t from = v == 0x1903 ? 0 : v == 0x1904 ? 1 : v == 0x1905 ? 2 : 3, at = 3 * ( p - 0x8E42 );
+		const uint32_t s = v == 0 ? 0 : v == 1 ? 1 : ( t->bgra ? SEL_BGRA : SEL_RGBA ) >> ( 3 * from ) & 7;
+		t->sel = ( t->sel & ~( 7u << at ) ) | s << at;
+		return;
+	}
+	}
+	if ( !SamplerSet( *t, p, v ) ) GlError( GL_INVALID_ENUM );
 }
-void glTexSubImage2D( GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *px )
+static void SubImage( GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum fmt, GLenum type, const void *px )
 {
-		Texture *t = BoundTex( target );
-	if ( !t || !t->mem || t->block != 1 || level < 0 || level >= t->levels ) return;
-	TexUpload( t, x, y, w, h, fmt, type, px, level );
-	if ( level > 0 && x == 0 && y == 0 && w == t->mipW[level] && h == t->mipH[level] ) { t->filled |= 1u << level; }
+	int face = 0;
+	if ( KindOf( target, &face ) < 0 ) { GlError( GL_INVALID_ENUM ); return; }
+	Texture *t = BoundTex( target );
+	if ( !t || !t->mem ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( level < 0 || x < 0 || y < 0 || z < 0 || w < 0 || h < 0 || d < 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( level >= t->levels ) return;
+	if ( x + w > t->mipW[level] || y + h > t->mipH[level] || face + z + d > t->Slices( level ) ) { GlError( GL_INVALID_VALUE ); return; }
+	TexUpload( t, x, y, w, h, fmt, type, px, level, face + z, d );
+	if ( level > 0 && x == 0 && y == 0 && w == t->mipW[level] && h == t->mipH[level] ) t->filled |= 1u << level;
 }
+void glTexSubImage2D( GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *px ) { SubImage( target, level, x, y, 0, w, h, 1, fmt, type, px ); }
+void glTexSubImage3D( GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum fmt, GLenum type, const void *px ) { SubImage( target, level, x, y, z, w, h, d, fmt, type, px ); }
 void glUniform1f( GLint loc, GLfloat v ) { UniformWrite( loc, &v, 4, false, 0 ); }
 void glUniform1i( GLint loc, GLint v ) { UniformWrite( loc, &v, 4, true, v ); }
 void glUniform4fv( GLint loc, GLsizei count, const GLfloat *v ) { if ( v && count > 0 ) UniformWrite( loc, v, (size_t)count * 16, false, 0 ); }
@@ -2411,7 +2912,21 @@ void glViewport( GLint x, GLint y, GLsizei w, GLsizei h )
 	if ( w < 0 || h < 0 ) { GlError( GL_INVALID_VALUE ); return; }
 	s_viewport[0] = x; s_viewport[1] = y; s_viewport[2] = w; s_viewport[3] = h;
 }
-void glWaitSync( GLsync, GLbitfield, GLuint64 ) {}
+void glWaitSync( GLsync, GLbitfield, GLuint64 ) {}			// видеокарта выполняет команды по порядку
+void glDeleteSync( GLsync f ) { delete (Fence *)f; }
+GLenum glClientWaitSync( GLsync sync, GLbitfield, GLuint64 timeout )
+{
+	const Fence *f = (const Fence *)sync;
+	if ( !f ) { GlError( GL_INVALID_VALUE ); return 0x911D; }				// WAIT_FAILED
+	if ( FenceReady( f ) ) return GL_ALREADY_SIGNALED_;
+	if ( !timeout ) return 0x911B;											// TIMEOUT_EXPIRED
+	return CmdRoom( 1024 ) && SubmitAndWait() ? 0x911C : 0x911D;			// CONDITION_SATISFIED
+}
+void glGetSynciv( GLsync sync, GLenum pname, GLsizei, GLsizei *len, GLint *v )
+{
+	if ( len ) *len = 1;
+	if ( v ) *v = pname == GL_SYNC_STATUS_ ? ( sync && FenceReady( (const Fence *)sync ) ? GL_SIGNALED_ : 0x9118 ) : 0;
+}
 void glDrawRangeElementsBaseVertex( GLenum mode, GLuint, GLuint, GLsizei count, GLenum type, const void *idx, GLint base )
 {
 	DrawCommon( mode, count, true, type, idx, base, 0 );
@@ -2470,7 +2985,11 @@ void glUniformMatrix4fv( GLint loc, GLsizei count, GLboolean, const GLfloat *v )
 {
 	if ( v && count > 0 ) UniformWrite( loc, v, (size_t)count * 64, false, 0 );
 }
-void glTexParameterf( GLenum target, GLenum p, GLfloat v ) { glTexParameteri( target, p, (GLint)v ); }
+void glTexParameterf( GLenum target, GLenum p, GLfloat v )
+{
+	Texture *t = BoundTex( target );
+	if ( t && !SamplerSet( *t, p, v ) ) glTexParameteri( target, p, (GLint)v );
+}
 void glTexParameteriv( GLenum target, GLenum p, const GLint *v ) { if ( v ) glTexParameteri( target, p, v[0] ); }
 void glCullFace( GLenum mode ) { s_cullFace = mode; }
 void glBlendFuncSeparate( GLenum srcRgb, GLenum dstRgb, GLenum srcA, GLenum dstA )
@@ -2479,32 +2998,51 @@ void glBlendFuncSeparate( GLenum srcRgb, GLenum dstRgb, GLenum srcA, GLenum dstA
 }
 void glBlendEquationSeparate( GLenum rgb, GLenum alpha ) { s_blendEq = rgb; s_blendEqA = alpha; }
 void glRenderbufferStorage( GLenum target, GLenum ifmt, GLsizei w, GLsizei h ) { glRenderbufferStorageMultisample( target, 0, ifmt, w, h ); }
-// мип-уровни усреднением 2x2 (только RGBA8 со сторонами — степенями двойки)
 void glGenerateMipmap( GLenum target )
 {
 	Texture *t = BoundTex( target );
-	if ( !t || !t->mem || t->bpe != 4 || t->block != 1 ) return;
+	if ( !t || !t->mem ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( ( t->levels < 2 && !TexGrow( t ) ) || !t->cbFormat ) return;
+	if ( t->kind == TEX_3D )
+	{
+		static int s_said;
+		if ( s_said++ < 1 ) ps4glLog( "ps4gl: glGenerateMipmap of a 3D texture is not supported" );
+		return;
+	}
+	// видеокартой: каждый уровень — уменьшенный вдвое перенос предыдущего
 	for ( int l = 1; l < t->levels; l++ )
 	{
-		const uint8_t *src = (const uint8_t *)t->mem + t->mipOff[l - 1];
-		uint8_t *dst = (uint8_t *)t->mem + t->mipOff[l];
-		const size_t sp = (size_t)t->mipPitch[l - 1] * 4;
-		for ( int y = 0; y < t->mipH[l]; y++ )
+		for ( int z = 0; z < t->layers; z++ )
 		{
-			uint8_t *d = dst + (size_t)y * t->mipPitch[l] * 4;
-			const uint8_t *s0 = src + (size_t)y * 2 * sp, *s1 = s0 + sp;
-			for ( int x = 0; x < t->mipW[l]; x++, d += 4, s0 += 8, s1 += 8 )
-				for ( int c = 0; c < 4; c++ ) d[c] = (uint8_t)( ( s0[c] + s0[c + 4] + s1[c] + s1[c + 4] + 2 ) >> 2 );
+			if ( !CmdRoom( 600 ) ) return;
+			const Texture from = LevelView( t, l - 1, z ), to = LevelView( t, l, z );
+			Target g;
+			g.color = to.mem; g.pitch = to.pitch; g.w = to.w; g.h = to.h; g.rows = to.rows;
+			g.cbFormat = to.cbFormat; g.cbNumber = to.cbNumber; g.swap = to.bgra ? 1 : 0;
+			BlitTexture( &from, g, 0, 0, from.w, from.h, 0, 0, to.w, to.h, GL_LINEAR );
 		}
 		t->filled |= 1u << l;
 	}
+	memset( s_ctxValid, 0, sizeof( s_ctxValid ) );
 }
 void glLineWidth( GLfloat ) {}
 void glHint( GLenum, GLenum ) {}
 void glSampleCoverage( GLfloat, GLboolean ) {}
 void glReleaseShaderCompiler( void ) {}
 void glValidateProgram( GLuint ) {}
-void glStencilMaskSeparate( GLenum, GLuint ) {}
+// Готовых двоичных программ драйвер не отдаёт: GL_NUM_PROGRAM_BINARY_FORMATS равно 0.
+void glGetProgramBinary( GLuint, GLsizei, GLsizei *len, GLenum *, void * ) { if ( len ) *len = 0; GlError( GL_INVALID_OPERATION ); }
+void glProgramBinary( GLuint, GLenum, const void *, GLsizei ) { GlError( GL_INVALID_ENUM ); }
+void glProgramParameteri( GLuint, GLenum, GLint ) {}
+void *glMapBufferOES( GLenum target, GLenum )
+{
+	Buffer *b = BufferTargetOk( target ) ? FindBuffer( s_boundBuffer[BufferSlot( target )] ) : NULL;
+	if ( !b ) { GlError( GL_INVALID_OPERATION ); return NULL; }
+	return glMapBufferRange( target, 0, (GLsizeiptr)b->size, 2 );
+}
+void glPushGroupMarkerEXT( GLsizei, const GLchar * ) {}
+void glPopGroupMarkerEXT( void ) {}
+void glObjectLabelKHR( GLenum, GLuint, GLsizei, const GLchar * ) {}
 
 }	// extern "C"
 
@@ -2537,13 +3075,48 @@ int ps4glDrawTo( void *offscreen )
 
 void *ps4glGetProcAddress( const char *name )
 {
-	// те же VAO под именами расширения GL_OES_vertex_array_object
-	if ( !strcmp( name, "glBindVertexArrayOES" ) ) return (void *)&glBindVertexArray;
-	if ( !strcmp( name, "glGenVertexArraysOES" ) ) return (void *)&glGenVertexArrays;
-	if ( !strcmp( name, "glDeleteVertexArraysOES" ) ) return (void *)&glDeleteVertexArrays;
-	if ( !strcmp( name, "glIsVertexArrayOES" ) || !strcmp( name, "glIsVertexArray" ) ) return (void *)&glIsVertexArray;
 	for ( const GlEntry *e = s_glTable; e->name; e++ )
 		if ( !strcmp( e->name, name ) )
 			return e->fn;
+	// имена расширений: glXxxEXT, glXxxOES, glXxxKHR — те же функции
+	const size_t n = strlen( name );
+	if ( n > 5 && ( !strcmp( name + n - 3, "EXT" ) || !strcmp( name + n - 3, "OES" ) || !strcmp( name + n - 3, "KHR" ) ) )
+		return ps4glGetProcAddress( std::string( name, n - 3 ).c_str() );
 	return NULL;
+}
+
+// RoStation: последний точно показанный кадр, уменьшенный вчетверо (480x270), RGB снизу вверх, как в BMP
+void ps4glGrab( uint8_t *bgr )
+{
+	const uint32_t *fb = s_fb[( s_fbIdx + 1 ) % 3];
+	std::vector<uint32_t> row( SCREEN_W );
+	for ( int y = 0; y < SCREEN_H / 4; y++ )
+	{
+		memcpy( row.data(), fb + (size_t)( SCREEN_H - 1 - y * 4 ) * SCREEN_W, (size_t)SCREEN_W * 4 );
+		for ( int x = 0; x < SCREEN_W / 4; x++, bgr += 3 ) memcpy( bgr, &row[x * 4], 3 );
+	}
+}
+// RoStation: проверка в эмуляторе — всё, кроме самой отправки видеокарте.
+void ps4glWithoutGpu( void ) { s_noGpu = true; }
+// Состояние нового контекста EGL. Объекты остаются: номера у программ не пересекаются.
+void ps4glResetState( void )
+{
+	glBindVertexArray( 0 );
+	for ( Attrib &a : s_attr ) a = Attrib();
+	memset( s_boundBuffer, 0, sizeof( s_boundBuffer ) );
+	memset( s_bound, 0, sizeof( s_bound ) );
+	memset( s_uniformBuffers, 0, sizeof( s_uniformBuffers ) );
+	memset( s_boundSampler, 0, sizeof( s_boundSampler ) );
+	memset( s_enabled, 0, sizeof( s_enabled ) );
+	s_enabled[CapSlot( GL_DITHER )] = GL_TRUE;
+	s_activeUnit = 0; s_curProgram = 0; s_drawFbo = s_readFbo = 0; s_boundRb = 0; s_glError = 0;
+	s_blendSrc = s_blendSrcA = GL_ONE; s_blendDst = s_blendDstA = GL_ZERO; s_blendEq = s_blendEqA = 0x8006;
+	s_cullFace = GL_BACK; s_frontFace = GL_CCW; s_depthFunc = GL_LESS; s_depthMask = GL_TRUE;
+	s_polyFactor = s_polyUnits = 0; s_depthNear = 0; s_depthFar = s_clearDepth = 1; s_clearStencil = 0;
+	s_st[0] = s_st[1] = StencilFace();
+	for ( int i = 0; i < 4; i++ ) { s_colorMask[i] = 1; s_clearColor[i] = s_blendColor[i] = 0; }
+	const GLint whole[4] = { 0, 0, SCREEN_W, SCREEN_H };
+	memcpy( s_viewport, whole, sizeof( whole ) ); memcpy( s_scissor, whole, sizeof( whole ) );
+	s_unpackAlign = s_packAlign = 4; s_unpackRow = s_unpackImage = s_skipPixels = s_skipRows = s_skipImages = 0;
+	s_fbChanged = true;
 }

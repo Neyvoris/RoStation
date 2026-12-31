@@ -59,6 +59,7 @@ pub struct Outcome { pub log: Vec<String>, pub frames: usize }
 /// Loads the sample, plays a short controller script and checks what it draws.
 pub fn run(so: &[u8]) -> Result<Outcome, String> {
     android_runtime::install(Platform {
+        claim: || {},
         offscreen: |_, _| 0, draw_to: |_| {},
         log: |s| LOG.lock().unwrap().push(s.into()),
         sleep_us: |us| std::thread::sleep(std::time::Duration::from_micros(us as u64)),

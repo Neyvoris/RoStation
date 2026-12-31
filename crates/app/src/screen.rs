@@ -1,0 +1,70 @@
+//! Who draws on the screen: RoStation's own scene, or the Roblox client from its own thread.
+//!
+//! OpenGL state is one for the whole program here, so only one thread may draw at a time. The client
+//! takes the screen when it makes the window current; the scene stops first. If the client's code
+//! crashes, its drawing thread is held and the scene comes back with the message.
+use crate::{gl, orbis::{self, log}, start};
+use alloc::{format, vec::Vec};
+use core::sync::atomic::{AtomicU32, Ordering::*};
+
+const SCENE: u32 = 0;
+const ASKED: u32 = 1;
+const CLIENT: u32 = 2;
+static OWNER: AtomicU32 = AtomicU32::new(SCENE);
+static FRAMES: AtomicU32 = AtomicU32::new(0);
+/// Nothing else draws in the emulator check.
+#[cfg(feature = "no-gpu-selftest")]
+pub fn no_scene() { OWNER.store(CLIENT, SeqCst); unsafe { gl::ps4glResetState() } }
+
+/// Called on the thread that wants to draw, before its first OpenGL call.
+pub fn claim() {
+    if !start::began() || OWNER.load(SeqCst) == CLIENT { return }
+    log("screen: Roblox asks for it");
+    OWNER.store(ASKED, SeqCst);
+    while OWNER.load(SeqCst) != CLIENT { orbis::sleep_us(1000) }
+    unsafe { gl::ps4glResetState() }
+    log("screen: Roblox draws now");
+}
+
+pub fn swap() {
+    // After a crash the scene owns OpenGL again: this thread must not go on.
+    if start::began() && start::broken() { loop { orbis::sleep_us(1_000_000) } }
+    if start::began() && FRAMES.fetch_add(1, SeqCst) < 3 { log("screen: Roblox shows a frame") }
+    unsafe { gl::ps4glSwapBuffers() }
+}
+
+/// A small picture of what is on the screen, for reports.
+fn picture(n: u32) {
+    const W: usize = 480;
+    const H: usize = 270;
+    let mut b: Vec<u8> = Vec::with_capacity(54 + W * H * 3);
+    let size = (54 + W * H * 3) as u32;
+    b.extend_from_slice(b"BM");
+    for v in [size, 0, 54, 40, W as u32, H as u32, 1 | 24 << 16, 0, size - 54, 2835, 2835, 0, 0] { b.extend_from_slice(&v.to_le_bytes()) }
+    b.resize(size as usize, 0);
+    unsafe { gl::ps4glGrab(b[54..].as_mut_ptr()) }
+    let Ok(p) = alloc::ffi::CString::new(format!("/data/rostation/screen-{n}.bmp")) else { return };
+    log(&format!("screen: picture {n} {}", if orbis::write_file(&p, &b) { "saved" } else { "not saved" }));
+}
+
+/// Called by the scene before each of its frames. Does not return while the client draws.
+pub fn give(mut input: impl FnMut()) {
+    if OWNER.load(SeqCst) != ASKED { return }
+    log("screen: the scene stops");
+    OWNER.store(CLIENT, SeqCst);
+    let (t0, mut last, mut seen, mut pictures) = (orbis::now_us(), orbis::now_us(), 0, 0);
+    while !start::broken() {
+        input();
+        orbis::sleep_us(4000);
+        let now = orbis::now_us();
+        if pictures < 6 && FRAMES.load(SeqCst) > 2 && now - t0 > [3, 8, 15, 30, 60, 120][pictures] * 1_000_000 { pictures += 1; picture(pictures as u32) }
+        if now - last < 5_000_000 { continue }
+        let n = FRAMES.load(SeqCst);
+        if now - t0 < 130_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }
+        (last, seen) = (now, n);
+    }
+    log("screen: Roblox stopped, the scene is back");
+    orbis::sleep_us(200_000);
+    unsafe { gl::ps4glResetState() }
+    OWNER.store(SCENE, SeqCst);
+}

@@ -230,7 +230,6 @@ extern "C" fn zero() -> c_int { 0 }
 extern "C" fn not_permitted() -> c_int { orbis::log("Android code tried to start or control a process"); fail(1) }
 extern "C" fn no_children() -> c_int { fail(10) }
 extern "C" fn no_terminal() -> c_int { fail(25) }
-extern "C" fn not_here() -> c_int { fail(38) }
 
 pub fn symbol(name: &str) -> Option<usize> {
     crate::bionic::table! { name;
@@ -242,7 +241,7 @@ pub fn symbol(name: &str) -> Option<usize> {
         "syscall" => syscall, "arc4random_buf" => random, "prctl" => prctl, "uname" => uname, "sysinfo" => sysinfo, "getauxval" => getauxval, "mallinfo" => mallinfo,
         "getpid" => getpid, "getppid" => getppid, "getuid" => uid, "geteuid" => uid, "getpriority" => zero, "setpriority" => zero,
         "fork" => not_permitted, "execv" => not_permitted, "execve" => not_permitted, "system" => not_permitted, "ptrace" => not_permitted, "fchown" => not_permitted,
-        "waitpid" => no_children, "tcgetattr" => no_terminal, "tcsetattr" => no_terminal, "statvfs" => not_here,
+        "waitpid" => no_children, "tcgetattr" => no_terminal, "tcsetattr" => no_terminal,
     }
 }
 

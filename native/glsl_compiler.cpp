@@ -64,6 +64,8 @@ bool RsCompileGlsl( bool vertex, const char *source, uint32_t addressHi, RsShade
 	const EShMessages msg = (EShMessages)( EShMsgSpvRules | EShMsgVulkanRules );
 	glslang::TShader sh( stage );
 	sh.setStrings( &source, 1 );
+	// Android drivers accept `uint * int`, and the client's shaders use it.
+	sh.setPreamble( "#extension GL_EXT_shader_implicit_conversions : enable\n" );
 	sh.setOverrideVersion( 310 );
 	sh.setEnvInput( glslang::EShSourceGlsl, stage, glslang::EShClientVulkan, 100 );
 	sh.setEnvInputVulkanRulesRelaxed();						// loose uniforms go to one block
@@ -76,6 +78,7 @@ bool RsCompileGlsl( bool vertex, const char *source, uint32_t addressHi, RsShade
 	sh.setGlobalUniformBinding( 0 );
 	sh.setShiftBinding( glslang::EResTexture, 1 );
 	sh.setShiftBinding( glslang::EResSampler, 1 );
+	sh.setShiftBinding( glslang::EResUbo, 1 );
 	if ( !sh.parse( GetDefaultResources(), 310, false, msg ) ) return Fail( out, sh.getInfoLog() );
 	glslang::TProgram prog;
 	prog.addShader( &sh );
@@ -83,15 +86,18 @@ bool RsCompileGlsl( bool vertex, const char *source, uint32_t addressHi, RsShade
 	if ( !prog.buildReflection( EShReflectionSeparateBuffers | EShReflectionBasicArraySuffix | EShReflectionIntermediateIO ) )
 		return Fail( out, "no reflection" );
 
+	int globals = -1;
 	for ( int i = 0; i < prog.getNumUniformBlocks(); i++ )
 	{
 		const auto &b = prog.getUniformBlock( i );
-		if ( b.name != "rs_globals" ) return Fail( out, "uniform blocks are not supported yet: " + b.name );
-		out.cbSize = ( b.size + 15 ) & ~15;
+		if ( b.name == "rs_globals" ) { globals = i; out.cbSize = ( b.size + 15 ) & ~15; continue; }
+		if ( b.getBinding() < 1 ) return Fail( out, "no binding for the uniform block " + b.name );
+		out.blocks.push_back( { b.name, b.getBinding(), ( b.size + 15 ) & ~15 } );
 	}
 	for ( int i = 0; i < prog.getNumUniformVariables(); i++ )
 	{
 		const auto &u = prog.getUniform( i );
+		if ( u.offset >= 0 && u.index != globals ) continue;		// a member of a block: its values come from a buffer
 		std::string name = u.name.substr( 0, u.name.find( '[' ) );
 		if ( name.compare( 0, 11, "rs_globals." ) == 0 ) name = name.substr( 11 );
 		if ( u.offset < 0 )
@@ -153,7 +159,7 @@ bool RsCompileGlsl( bool vertex, const char *source, uint32_t addressHi, RsShade
 		const uint32_t s = out.regs[fixed + nslots + i];
 		if ( ( s & 0xFF ) != i || ( s >> 8 & 0xFF ) != 4 + 4 * i ) return Fail( out, "unexpected attribute register" );
 	}
-	const bool resources = out.cbSize > 0 || !out.samplers.empty();
+	const bool resources = out.cbSize > 0 || !out.samplers.empty() || !out.blocks.empty();
 	if ( resources && ( out.tableReg < 0 || out.tableReg > 11 ) ) return Fail( out, "no register for the resource table" );
 	return true;
 }

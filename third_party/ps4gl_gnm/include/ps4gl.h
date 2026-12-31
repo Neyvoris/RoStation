@@ -38,6 +38,12 @@ int ps4glGetSupersampling( void );			// the scale used by the current frame
 // RoStation: a picture outside the screen that takes the place of framebuffer 0. NULL is the screen.
 void *ps4glCreateOffscreen( int w, int h );
 int ps4glDrawTo( void *offscreen );
+// RoStation: the GL state of a new context. Objects stay.
+void ps4glResetState( void );
+// RoStation: the last finished frame as 480x270 BGR, bottom row first, as in a BMP file.
+void ps4glGrab( uint8_t *bgr );
+// RoStation: for checks in an emulator. Commands are written, but not sent to the GPU.
+void ps4glWithoutGpu( void );
 
 // Address of a GL function by name, or NULL (the same idea as eglGetProcAddress).
 void *ps4glGetProcAddress( const char *name );
@@ -67,6 +73,14 @@ void glBindVertexArray( GLuint array );
 void glGenVertexArrays( GLsizei n, GLuint *arrays );
 void glDeleteVertexArrays( GLsizei n, const GLuint *arrays );
 GLboolean glIsVertexArray( GLuint array );
+// RoStation: added for the Roblox client
+void glDrawArraysInstanced( GLenum mode, GLint first, GLsizei count, GLsizei instances );
+void glDrawElementsInstanced( GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instances );
+void glTexStorage2D( GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height );
+void glTexStorage3D( GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth );
+void glTexSubImage3D( GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, const void *pixels );
+void glFramebufferTextureLayer( GLenum target, GLenum attachment, GLuint texture, GLint level, GLint layer );
+void glClearBufferfv( GLenum buffer, GLint drawbuffer, const GLfloat *value );
 
 // Accepted but do nothing (see "Limitations" in README.md):
 void glBeginQuery( GLenum target, GLuint id );

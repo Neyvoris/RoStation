@@ -5,3 +5,6 @@ __pycache__/
 roblox-apk/
 *.apk
 libroblox.so
+# Pictures and logs of the client
+screen-*.bmp
+client-log*

@@ -8,6 +8,7 @@
 
 struct RsUniform { std::string name; int offset, size, count, glType; };
 struct RsSampler { std::string name; int binding, glType; };
+struct RsBlock { std::string name; int binding, size; };	// a uniform block (std140): V# at binding * RS_BINDING_STRIDE
 
 struct RsShader
 {
@@ -16,6 +17,7 @@ struct RsShader
 	int tableReg = -1;					// user SGPR with the low half of the descriptor table address
 	int cbSize = 0;						// bytes of ordinary uniforms, binding 0 of the table
 	std::vector<RsUniform> uniforms;
+	std::vector<RsBlock> blocks;
 	std::vector<RsSampler> samplers;	// binding N is at N * RS_BINDING_STRIDE: T# at +0, S# at +32
 	std::vector<std::string> ins, outs;	// in attribute / parameter order
 	std::vector<int> inLocs;			// GL location of each entry of `ins`

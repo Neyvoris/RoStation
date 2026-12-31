@@ -110,9 +110,9 @@ unsafe extern "C" fn open(p: S, flags: c_int, mode: u32) -> c_int {
     r
 }
 pub unsafe extern "C" fn close(fd: c_int) -> c_int { net::closed(fd); done(sceKernelClose(fd)) }
-pub unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { if let Some(r) = net::read(fd, p, n) { return r } let r = long(sceKernelRead(fd, p, n)); net::touched(fd, false); r }
-pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(sceKernelWrite(fd, p, n)); net::touched(fd, true); r }
-unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize { let r = long(sceKernelWritev(fd, v, n)); net::touched(fd, true); r }
+pub unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { if let Some(r) = net::read(fd, p, n) { return r } let r = long(sceKernelRead(fd, p, n)); net::moved(fd, false, r); net::touched(fd, false); r }
+pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(sceKernelWrite(fd, p, n)); net::moved(fd, true, r); net::touched(fd, true); r }
+unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize { let r = long(sceKernelWritev(fd, v, n)); net::moved(fd, true, r); net::touched(fd, true); r }
 unsafe extern "C" fn pread(fd: c_int, p: P, n: usize, at: i64) -> isize { long(k_pread(fd, p, n, at)) }
 unsafe extern "C" fn pwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize { long(sceKernelPwrite(fd, p, n, at)) }
 unsafe extern "C" fn lseek(fd: c_int, at: i64, from: c_int) -> i64 { long(sceKernelLseek(fd, at, from) as isize) as i64 }
@@ -153,6 +153,25 @@ unsafe fn convert(r: c_int, s: &Stat, o: *mut AndroidStat) -> c_int {
 }
 unsafe extern "C" fn stat(p: S, o: *mut AndroidStat) -> c_int { let mut s: Stat = core::mem::zeroed(); int(path(p).map(|p| convert(sceKernelStat(p.as_ptr().cast(), &mut s), &s, o))) }
 unsafe extern "C" fn fstat(fd: c_int, o: *mut AndroidStat) -> c_int { let mut s: Stat = core::mem::zeroed(); convert(sceKernelFstat(fd, &mut s), &s, o) }
+/// Android's `struct statvfs` from FreeBSD's `struct statfs`.
+#[cfg(not(feature = "no-gpu-selftest"))]
+unsafe extern "C" fn statvfs(p: S, out: *mut [u64; 14]) -> c_int {
+    crate::late::late! { Kernel; "_fstatfs" fn space(fd: c_int, b: *mut u64) -> c_int; }
+    int(path(p).and_then(|p| {
+        let fd = sceKernelOpen(p.as_ptr().cast(), 0, 0);
+        if fd < 0 { return Err(code(fd)) }
+        let mut b = [0u64; 256];
+        let r = space(fd, b.as_mut_ptr());
+        sceKernelClose(fd);
+        if r < 0 { return Err(38) }
+        if b[0] as u32 != 0x2003_0518 { orbis::log(&format!("statvfs: version {:#x} is not known here", b[0] as u32)); return Err(38) }
+        let (size, all, free, usable, files, spare) = (b[2], b[4], b[5], b[6], b[7], b[8]);
+        *out = [size, size, all, free, usable, files, spare, spare, 0, 0, 255, 0, 0, 0];
+        Ok(0)
+    }))
+}
+#[cfg(feature = "no-gpu-selftest")]
+extern "C" fn statvfs(_p: S, _out: *mut [u64; 14]) -> c_int { fail(38) }
 unsafe extern "C" fn access(p: S, _mode: c_int) -> c_int { let mut s: Stat = core::mem::zeroed(); with(p, |p| sceKernelStat(p, &mut s)) }
 unsafe extern "C" fn mkdir(p: S, mode: u32) -> c_int { with(p, |p| sceKernelMkdir(p, mode)) }
 unsafe extern "C" fn rmdir(p: S) -> c_int { with(p, |p| sceKernelRmdir(p)) }
@@ -272,7 +291,7 @@ pub fn symbol(name: &str) -> Option<usize> {
         "open" => open, "__open_2" => open, "close" => close, "read" => read, "write" => write, "writev" => writev,
         "pread" => pread, "pread64" => pread, "pwrite" => pwrite, "lseek" => lseek, "__read_chk" => read_chk, "__write_chk" => write_chk, "__pread_chk" => pread_chk,
         "pipe" => pipe, "fsync" => fsync, "ftruncate" => ftruncate, "fchmod" => fchmod, "posix_fallocate" => fallocate, "fcntl" => fcntl,
-        "stat" => stat, "lstat" => stat, "fstat" => fstat, "access" => access, "mkdir" => mkdir, "rmdir" => rmdir, "unlink" => unlink, "remove" => remove,
+        "stat" => stat, "statvfs" => statvfs, "lstat" => stat, "fstat" => fstat, "access" => access, "mkdir" => mkdir, "rmdir" => rmdir, "unlink" => unlink, "remove" => remove,
         "rename" => rename, "utime" => utime, "utimes" => utimes, "readlink" => readlink, "__readlink_chk" => readlink, "getcwd" => getcwd, "realpath" => realpath,
         "opendir" => opendir, "readdir" => readdir, "closedir" => closedir,
         "__sF" => &raw const STD, "stdin" => &raw const STDIN, "stdout" => &raw const STDOUT, "stderr" => &raw const STDERR,

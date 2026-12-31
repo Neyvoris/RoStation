@@ -7,7 +7,7 @@
 | `crates/app` | Программа для PS4: система, геймпад, сцена на GPU, проверка исполняемой памяти | PS4 |
 | `crates/compat` | Отчёт по APK и запуск нашего примера | ПК |
 | `guest/hello-android` | Собственное Android-приложение (NativeActivity). О PS4 ничего не знает | через `android-loader` |
-| `third_party/ps4gl_gnm` | OpenGL ES 2 поверх GNM, C++ | PS4 |
+| `third_party/ps4gl_gnm` | OpenGL ES 2 и 3 поверх GNM, C++ | PS4 |
 | `third_party/android_java` | Java-часть Android для клиента: libjnivm и классы Cordial, C++ | PS4 |
 | `xtask` | Сборка и упаковка PKG | ПК |
 
@@ -25,7 +25,7 @@
 - Байт-кода Java нет и не будет: на вызовы JNI отвечает `third_party/android_java`, и отвечает не на все.
 - Сегмент TLS, сжатые перемещения APS2, зависимости между несколькими `.so`.
 - Полный GLES 3. Компилятор шейдеров (`native/glsl_compiler.cpp`: glslang, затем Mesa ACO из opengnm-psbc) принимает только `#version 300 es`. Он не умеет uniform-блоки, матрицы и массивы между шейдерами, текстуры в вершинном шейдере и вершинные шейдеры без атрибутов; в этих случаях `glGetShaderInfoLog` называет причину.
-- OpenGL ES 3 и Vulkan, звук, сеть, `AAssetManager`.
+- Vulkan, звук, ввод с геймпада в клиент, ETC2 и ASTC.
 
 ## Системные функции для Android-кода
 

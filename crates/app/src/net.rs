@@ -62,7 +62,7 @@ impl<T> Locked<T> {
     }
 }
 unsafe fn done(r: c_int) -> c_int { if r < 0 { *__error() = android_error(*__error()) } r }
-unsafe fn long(fd: c_int, out: bool, r: isize) -> isize { if r < 0 { *__error() = android_error(*__error()) } touched(fd, out); r }
+unsafe fn long(fd: c_int, out: bool, r: isize) -> isize { if r < 0 { *__error() = android_error(*__error()) } touched(fd, out); moved(fd, out, r); r }
 
 // Addresses. The PS4 has a length byte and a one-byte family where Android has a two-byte family.
 #[repr(C, align(8))] struct Addr([u8; 128]);
@@ -83,6 +83,29 @@ unsafe fn to_android(a: &mut Addr, len: u32, o: *mut u8, n: *mut u32) {
     *n = len;
 }
 
+/// The first steps of the program's connections, for the log: when requests get no answer, this
+/// tells whether the connection, the first message or the reply is missing. No contents.
+#[derive(Clone, Copy)] struct Trace { on: bool, start: u64, out: usize, got: usize, polls: u8 }
+static TRACES: Locked<[Trace; 256]> = Locked::new([Trace { on: false, start: 0, out: 0, got: 0, polls: 0 }; 256]);
+static TRACED: AtomicI32 = AtomicI32::new(0);
+unsafe fn trace(fd: c_int, f: impl FnOnce(&mut Trace) -> Option<String>) {
+    if !(0..256).contains(&fd) || TRACED.load(Relaxed) > 250 { return }
+    let e = *__error();
+    if let Some(s) = TRACES.with(|t| { let t = &mut t[fd as usize]; if t.on { let at = t.start; f(t).map(|s| format!("net {fd}: {s}, {} ms", (orbis::now_us() - at) / 1000)) } else { None } }) { TRACED.fetch_add(1, Relaxed); orbis::log(&s) }
+    *__error() = e;
+}
+pub unsafe fn moved(fd: c_int, out: bool, r: isize) {
+    trace(fd, |t| {
+        let n = if out { &mut t.out } else { &mut t.got };
+        let first = *n == 0;
+        if r > 0 { *n += r as usize }
+        let e = *__error();
+        if r > 0 && first { Some(format!("first {} bytes {}", r, if out { "sent" } else { "received" })) }
+        else if r == 0 && !out { Some(format!("closed by the other side after {} sent, {} received", t.out, t.got)) }
+        else if r < 0 && e != 11 { Some(format!("{} failed with {e} after {} sent, {} received", if out { "sending" } else { "receiving" }, t.out, t.got)) }
+        else { None }
+    });
+}
 unsafe fn prepare(fd: c_int, kind: c_int) {
     mark(&SOCKETS, fd, true);
     let one = 1;
@@ -109,7 +132,16 @@ unsafe extern "C" fn socketpair(d: c_int, kind: c_int, p: c_int, o: *mut c_int) 
     r
 }
 unsafe extern "C" fn bind(s: c_int, a: *const u8, n: u32) -> c_int { match to_ps4(a, n) { Ok((a, n)) => done(k_bind(s, &a, n)), Err(e) => fail(e) } }
-unsafe extern "C" fn connect(s: c_int, a: *const u8, n: u32) -> c_int { touched(s, true); match to_ps4(a, n) { Ok((a, n)) => done(k_connect(s, &a, n)), Err(e) => fail(e) } }
+unsafe extern "C" fn connect(s: c_int, a: *const u8, n: u32) -> c_int {
+    touched(s, true);
+    let (a, n) = match to_ps4(a, n) { Ok(a) => a, Err(e) => return fail(e) };
+    let start = orbis::now_us();
+    let r = done(k_connect(s, &a, n));
+    if a.0[1] == 2 && (a.0[4] != 127 || cfg!(feature = "no-gpu-selftest")) && (0..256).contains(&s) { TRACES.with(|t| t[s as usize] = Trace { on: true, start, out: 0, got: 0, polls: 0 }) }
+    let e = *__error();
+    trace(s, |_| Some(format!("connect to {}.{}.{}.{} port {} gave {r}, error {}", a.0[4], a.0[5], a.0[6], a.0[7], u16::from_be_bytes([a.0[2], a.0[3]]), if r < 0 { e } else { 0 })));
+    r
+}
 unsafe extern "C" fn listen(s: c_int, n: c_int) -> c_int { done(k_listen(s, n)) }
 unsafe extern "C" fn accept4(s: c_int, a: *mut u8, n: *mut u32, kind: c_int) -> c_int {
     let (mut own, mut len) = (Addr::new(), 128);
@@ -139,7 +171,11 @@ unsafe extern "C" fn setsockopt(s: c_int, level: c_int, o: c_int, v: *const c_vo
 unsafe extern "C" fn getsockopt(s: c_int, level: c_int, o: c_int, v: P, n: *mut u32) -> c_int {
     let Some((l, k)) = option(level, o) else { return fail(92) };
     let r = done(k_getsockopt(s, l, k, v, n));
-    if r >= 0 && (level, o) == (1, 4) && *n >= 4 { *v.cast::<c_int>() = android_error(*v.cast()) }
+    if r >= 0 && (level, o) == (1, 4) && *n >= 4 {
+        *v.cast::<c_int>() = android_error(*v.cast());
+        let e = *v.cast::<c_int>();
+        trace(s, |_| Some(format!("state of the connection: {e}")));
+    }
     r
 }
 
@@ -276,6 +312,7 @@ pub unsafe fn write(fd: c_int, p: *const c_void, n: usize) -> Option<isize> {
     Some(if good { 8 } else { fail(22) as isize })
 }
 pub unsafe fn closed(fd: c_int) {
+    trace(fd, |t| { t.on = false; Some(format!("closed here after {} sent, {} received", t.out, t.got)) });
     mark(&SOCKETS, fd, false);
     if bit(&OURS, fd) {
         mark(&OURS, fd, false);
@@ -343,11 +380,15 @@ unsafe fn wait(f: &mut [PollFd], ms: i64) -> c_int {
     }
 }
 /// The four bits after the first five mean the same but are placed differently.
+unsafe fn polled(p: &PollFd, how: &str) {
+    if p.revents != 0 { trace(p.fd, |t| { t.polls = t.polls.saturating_add(1); (t.polls <= 3).then(|| format!("{how} asked {:#x}, got {:#x}", p.events, p.revents)) }) }
+}
 fn event_bits(e: i16) -> i16 { e & 0xdf | if e & 0x100 != 0 { 4 } else { 0 } }
 unsafe extern "C" fn poll(f: *mut PollFd, n: u64, ms: c_int) -> c_int {
     let f: &mut [PollFd] = if n == 0 { &mut [] } else { core::slice::from_raw_parts_mut(f, n as usize) };
     let mut own: Vec<PollFd> = f.iter().map(|p| PollFd { fd: p.fd, events: event_bits(p.events), revents: 0 }).collect();
     let r = wait(&mut own, ms as i64);
+    for p in &own { polled(p, "poll") }
     for (p, o) in f.iter_mut().zip(&own) { p.revents = o.revents | if o.revents & 4 != 0 { p.events & 0x100 } else { 0 } }
     r
 }
@@ -399,6 +440,7 @@ unsafe extern "C" fn epoll_wait(ep: c_int, out: *mut u8, max: c_int, ms: c_int) 
             .map(|w| PollFd { fd: w.fd, events: event_bits(w.events as i16) & if w.events & 1 << 31 != 0 { !(w.told as i16) } else { -1 }, revents: 0 }).filter(|p| p.events != 0).collect::<Vec<_>>()), _ => None }) else { return fail(9) };
         let left = end.saturating_sub(orbis::now_us()).div_ceil(1000).min(10) as i64;
         if wait(&mut own, left) < 0 { return -1 }
+        for p in &own { polled(p, "epoll") }
         let mut n = 0;
         TABLE.with(|t| if let Some(Virtual::Epoll { list, .. }) = t.get_mut(&ep) {
             for p in own.iter().filter(|p| p.revents != 0) {
@@ -440,6 +482,9 @@ unsafe extern "C" fn timerfd_settime(fd: c_int, f: c_int, new: *const [c_long; 4
 #[repr(C)] struct Info { flags: c_int, family: c_int, kind: c_int, proto: c_int, len: u32, name: *mut c_char, addr: *mut u8, next: *mut Info }
 /// Asks the console's DNS. The answer is one IPv4 address.
 unsafe fn lookup(host: &CStr) -> Result<[u8; 4], c_int> {
+    // The emulator has no names; a server for the check runs beside it.
+    #[cfg(feature = "no-gpu-selftest")]
+    if true { return Ok([127, 0, 0, 1]) }
     static READY: AtomicI32 = AtomicI32::new(0);
     if READY.swap(1, AcqRel) == 0 { sceNetInit(); } // an error means it was initialised already
     let pool = sceNetPoolCreate(c"dns".as_ptr(), 0x4000, 0);
