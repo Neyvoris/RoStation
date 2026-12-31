@@ -102,7 +102,7 @@ pub(crate) unsafe extern "C" fn looper_poll_all(ms: i32, fd: *mut i32, events: *
 // Files of the APK. They lie unpacked under this directory of the Android file tree.
 const ASSETS: &str = "/data/app/assets/";
 static MANAGER: u8 = 0;
-pub struct Asset { path: CString, data: Vec<u8> }
+pub struct Asset { path: CString, data: Vec<u8>, at: usize }
 extern "C" fn manager(_env: P, _m: P) -> P { &raw const MANAGER as P }
 unsafe fn open(path: &CStr) -> i32 { libc!("open", fn(S, i32, u32) -> i32).map_or(-1, |f| f(path.as_ptr(), 0, 0)) }
 unsafe extern "C" fn asset_open(_m: P, name: S, _mode: i32) -> *mut Asset {
@@ -120,11 +120,26 @@ unsafe extern "C" fn asset_open(_m: P, name: S, _mode: i32) -> *mut Asset {
         if n <= 0 { break n == 0 }
     };
     close(fd);
-    if good { Box::into_raw(Box::new(Asset { path, data })) } else { ptr::null_mut() }
+    if good { Box::into_raw(Box::new(Asset { path, data, at: 0 })) } else { ptr::null_mut() }
 }
 unsafe extern "C" fn asset_close(a: *mut Asset) { if !a.is_null() { drop(Box::from_raw(a)) } }
 unsafe extern "C" fn asset_buffer(a: *mut Asset) -> *const u8 { (*a).data.as_ptr() }
 unsafe extern "C" fn asset_length(a: *mut Asset) -> i64 { (*a).data.len() as i64 }
+unsafe extern "C" fn asset_read(a: *mut Asset, to: *mut u8, n: usize) -> i32 {
+    let a = &mut *a;
+    let n = n.min(a.data.len() - a.at);
+    ptr::copy_nonoverlapping(a.data.as_ptr().add(a.at), to, n);
+    a.at += n;
+    n as i32
+}
+unsafe extern "C" fn asset_seek(a: *mut Asset, at: i64, from: i32) -> i64 {
+    let a = &mut *a;
+    let to = at + match from { 0 => 0, 1 => a.at as i64, 2 => a.data.len() as i64, _ => return -1 };
+    if to < 0 || to > a.data.len() as i64 { return -1 }
+    a.at = to as usize;
+    to
+}
+unsafe extern "C" fn asset_left(a: *mut Asset) -> i64 { ((*a).data.len() - (*a).at) as i64 }
 unsafe extern "C" fn asset_fd(a: *mut Asset, start: *mut i64, len: *mut i64) -> i32 { *start = 0; *len = (*a).data.len() as i64; open(&(*a).path) }
 
 // Configuration: what Android calls a television. English, 1920x1080 at 320 dpi.
@@ -188,7 +203,7 @@ table! {
     "ALooper_prepare" => looper_prepare, "ALooper_forThread" => looper_for_thread, "ALooper_pollOnce" => looper_poll, "ALooper_pollAll" => looper_poll_all,
     "ALooper_acquire" => looper_acquire, "ALooper_release" => looper_release, "ALooper_wake" => looper_wake, "ALooper_addFd" => looper_add, "ALooper_removeFd" => looper_remove,
     "AAssetManager_fromJava" => manager, "AAssetManager_open" => asset_open, "AAsset_close" => asset_close, "AAsset_getBuffer" => asset_buffer,
-    "AAsset_getLength" => asset_length, "AAsset_openFileDescriptor" => asset_fd,
+    "AAsset_getLength" => asset_length, "AAsset_getLength64" => asset_length, "AAsset_read" => asset_read, "AAsset_seek" => asset_seek, "AAsset_seek64" => asset_seek, "AAsset_getRemainingLength" => asset_left, "AAsset_getRemainingLength64" => asset_left, "AAsset_openFileDescriptor" => asset_fd,
     "AConfiguration_new" => config_new, "AConfiguration_delete" => config_delete, "AConfiguration_fromAssetManager" => config_fill,
     "AConfiguration_getLanguage" => config_language, "AConfiguration_getCountry" => config_country, "AConfiguration_getNavHidden" => config_nav_hidden,
     "AConfiguration_getScreenSize" => config_size, "AConfiguration_getScreenWidthDp" => config_width, "AConfiguration_getScreenHeightDp" => config_height,

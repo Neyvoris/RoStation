@@ -100,6 +100,22 @@ pub fn map_file(path: &core::ffi::CStr) -> Result<(*mut u8, usize, usize), Strin
         r
     }
 }
+/// A whole file of any size.
+pub fn read_all(path: &core::ffi::CStr) -> Option<alloc::vec::Vec<u8>> {
+    let mut all = alloc::vec::Vec::new();
+    unsafe {
+        let f = fopen(path.as_ptr(), c"rb".as_ptr());
+        if f.is_null() { return None }
+        let mut b = alloc::vec![0u8; 1 << 16];
+        loop { let n = fread(b.as_mut_ptr(), 1, b.len(), f); if n == 0 { break } all.extend_from_slice(&b[..n]) }
+        fclose(f);
+    }
+    Some(all)
+}
+pub fn exists(path: &core::ffi::CStr) -> bool {
+    extern "C" { fn sceKernelOpen(p: *const c_char, f: c_int, m: u32) -> c_int; fn sceKernelClose(fd: c_int) -> c_int; }
+    unsafe { let fd = sceKernelOpen(path.as_ptr(), 0, 0); fd >= 0 && { sceKernelClose(fd); true } }
+}
 pub fn write_file(path: &core::ffi::CStr, b: &[u8]) -> bool {
     unsafe {
         let f = fopen(path.as_ptr(), c"w".as_ptr());

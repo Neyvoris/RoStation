@@ -2,7 +2,7 @@
 //!
 //! Nothing in the library is changed. When it does something the PS4 refuses, the thread stops,
 //! the log gets the place, and the picture goes on.
-use crate::{net::Locked, orbis::{self, log}, system};
+use crate::{client, net::Locked, orbis::{self, log}, system};
 use alloc::{format, string::String};
 use android_loader::{Image};
 use core::{ffi::{c_int, c_void}, fmt::Write, ptr, sync::atomic::{AtomicU32, AtomicUsize, Ordering::*}};
@@ -38,10 +38,11 @@ extern "C" {
 /// Steps after the constructors.
 const JAVA: usize = 1 << 20;
 const ON_LOAD: usize = JAVA + 1;
+const CLIENT: usize = JAVA + 2;
 struct Place;
 impl core::fmt::Display for Place {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match STEP.load(Relaxed) { JAVA => f.write_str("the start of the Java side"), ON_LOAD => f.write_str("JNI_OnLoad"), n => write!(f, "constructor {n}") }
+        match STEP.load(Relaxed) { JAVA => f.write_str("the start of the Java side"), ON_LOAD => f.write_str("JNI_OnLoad"), CLIENT => f.write_str(&client::step_name()), n => write!(f, "constructor {n}") }
     }
 }
 
@@ -49,7 +50,7 @@ pub fn status() -> String {
     match STATE.load(SeqCst) {
         0 => "not started: press R1".into(),
         1 => format!("{Place} is running"),
-        _ => STATUS.with(|s| s.clone()),
+        _ => match client::screen() { Some(n) => format!("Roblox runs, without a picture yet; its screen \"{n}\" is ready"), None => STATUS.with(|s| s.clone()) },
     }
 }
 #[cfg(feature = "no-gpu-selftest")]
@@ -114,6 +115,7 @@ unsafe fn work() -> Result<(), String> {
         let img = Image::parse(core::slice::from_raw_parts(file, n)).map_err(|e| format!("{e:?}"))?;
         img.load(&mut orbis::Mem, &|n| android_runtime::resolve(n)).map_err(|e| format!("{e:?}"))
     })();
+    let version = client::version(core::slice::from_raw_parts(file, n));
     orbis::Mem.unmap(file, len);
     let lib = lib?;
     system::set_library(lib.base as usize, lib.span);
@@ -137,22 +139,24 @@ unsafe fn work() -> Result<(), String> {
     }
     let ran = format!("all {} constructors ran in {} ms", list.len(), (orbis::now_us() - t) / 1000);
     log(&format!("Roblox code: {ran}, flexible free {:?} MiB", orbis::flexible_memory().map(|n| n >> 20)));
-    let r = java(&lib, fd);
+    let r = java(&lib, fd, &version);
     if fd >= 0 { sceKernelClose(fd); }
     orbis::remove_file(PROGRESS);
     match r { Ok(s) => end(2, format!("{ran}; {s}")), Err(e) => end(3, format!("{ran}; {e}")) }
     core::mem::forget(lib);
+    // From here on this thread is the main thread of the Android application.
+    if STATE.load(SeqCst) == 2 { loop { client::pump(1000); client::proc_files() } }
     Ok(())
 }
 
 /// Android's `System.loadLibrary` ends with this call.
-unsafe fn java(lib: &android_loader::Library, fd: c_int) -> Result<String, String> {
+unsafe fn java(lib: &android_loader::Library, fd: c_int, version: &core::ffi::CStr) -> Result<String, String> {
     let f = lib.symbol("JNI_OnLoad").ok_or("JNI_OnLoad not found")?;
     STEP.store(JAVA, SeqCst);
     if fd >= 0 { progress(fd, 0) }
     // A crash here would mean that the console does not find the tables for C++ exceptions.
     log(&format!("Roblox code: C++ exceptions {}", if rs_exceptions_work() == 1 { "work" } else { "do not work" }));
-    rs_java_environment(c"/data/data/com.roblox.client/files".as_ptr(), c"".as_ptr());
+    rs_java_environment(c"/data/data/com.roblox.client/files".as_ptr(), version.as_ptr());
     if cordial_jni_create_vm().is_null() { return Err("the Java side did not start".into()) }
     log("Roblox code: the Java side is up, calling JNI_OnLoad");
     STEP.store(ON_LOAD, SeqCst);
@@ -161,7 +165,11 @@ unsafe fn java(lib: &android_loader::Library, fd: c_int) -> Result<String, Strin
     let v = cordial_jni_call_onload(f as usize, e.as_mut_ptr().cast(), e.len());
     let ms = (orbis::now_us() - t) / 1000;
     if v < 0 { let n = e.iter().position(|c| *c == 0).unwrap_or(0); return Err(format!("JNI_OnLoad failed with {v}: {}", String::from_utf8_lossy(&e[..n]))) }
-    Ok(format!("JNI_OnLoad returned JNI {}.{} in {ms} ms", v >> 16, v & 0xffff))
+    let text = format!("JNI_OnLoad returned JNI {}.{} in {ms} ms", v >> 16, v & 0xffff);
+    log(&format!("Roblox code: {text}"));
+    STEP.store(CLIENT, SeqCst);
+    let s = client::start(lib, version, false)?;
+    Ok(format!("{text}; {s}"))
 }
 
 /// Starts once; the library cannot be started a second time in one process.

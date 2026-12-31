@@ -74,4 +74,15 @@
 
 - The Java side (`third_party/android_java`) starts, C++ exceptions work, and `JNI_OnLoad` of the unmodified library returns JNI 1.6 in 8 ms.
 - Nine Java methods the client looked up there have no answer yet: six about purchases and advertising, `saveImageToAlbum`, `onExtendedAnalyticsRecvCallback`, `onVrSessionStateUpdate`. They are listed in the log as "java-missing".
+
+## 0.9.0 on the PS4 Pro, 2026-12-31
+
+- C++ exceptions work, the Java side starts, `JNI_OnLoad` returns JNI 1.6 in 31 ms. All checks of 0.8.0 pass again, 60 FPS.
+
+## 0.10.0 in the emulator, 2026-12-31
+
+- **The Roblox application starts.** After 41 calls in the order of the Android app, none failed, its Lua part runs and reports the screens `PlatformAccountRouter`, `Startup` and `Landing` as ready, about a second after `JNI_OnLoad`. The library, the assets and the certificates are the unmodified ones of the official 2.751.1608.
+- There is no picture: the window is not handed over yet. The client brings shaders for OpenGL ES 3 and Vulkan only, and PS4GL is OpenGL ES 2.
+- No network in the emulator (no DNS), so nothing was asked of Roblox's servers. No sound: `AudioDevice.init` is answered with a failure.
+- The settings ("flags") are those built into the library: `settings.json` is optional.
 - Not run on the console yet.

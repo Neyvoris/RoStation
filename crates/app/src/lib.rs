@@ -5,6 +5,7 @@
 #![no_std]
 extern crate alloc;
 mod bionic;
+mod client;
 mod files;
 mod gl;
 #[cfg_attr(feature = "no-gpu-selftest", allow(dead_code))]
@@ -319,7 +320,8 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
     big_stack(compile, core::ptr::null_mut());
     log(&format!("selftest: client library {:?}", client_test()));
     start::begin();
-    for _ in 0..100 { orbis::sleep_us(200_000); if start::over() { break } }
+    for _ in 0..200 { orbis::sleep_us(200_000); if start::over() { break } }
+    orbis::sleep_us(5_000_000);
     log(&format!("selftest: Roblox code: {}", start::status()));
     log(&format!("selftest: exec memory {:?}", exec_test(0x4000)));
     match start_guest() {
@@ -472,7 +474,7 @@ pub extern "C" fn main() -> i32 {
             l.push(String::new());
             l.push("SQUARE: shaders compiled on the console, on and off".into());
             l.push("CIRCLE: load the Roblox client library, without starting it".into());
-            l.push("R1: run the start-up code of the Roblox library".into());
+            l.push("R1: start Roblox, without a picture yet".into());
             l.push("sticks: camera   TRIANGLE: Android library test".into());
             l.push("in the test: left stick, X changes colour, OPTIONS returns".into());
             l.push("log: /data/rostation/log.txt".into());

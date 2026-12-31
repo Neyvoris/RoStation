@@ -62,7 +62,7 @@ public:
     /// The engine passes a full path: the basename keeps the file readable and a
     /// digest of the whole string stops two equal basenames colliding.
     std::string path() const {
-        ::mkdir("shared_prefs", 0700);
+        ::mkdir("/data/rostation/root/data/data/com.roblox.client/shared_prefs", 0700);
         std::string base = name;
         auto slash = base.find_last_of('/');
         if (slash != std::string::npos) base = base.substr(slash + 1);
@@ -77,7 +77,7 @@ public:
         for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; }
         char digest[9];
         snprintf(digest, sizeof digest, "%08x", static_cast<unsigned>(h & 0xffffffffu));
-        return "shared_prefs/" + safe + "-" + digest + ".prefs";
+        return "/data/rostation/root/data/data/com.roblox.client/shared_prefs/" + safe + "-" + digest + ".prefs";
     }
 
     void load() {
