@@ -142,7 +142,7 @@ pub unsafe fn start(lib: &Library, version: &CStr, surface: bool) -> Result<Stri
     dirs(&mut c);
 
     // The flags come from Roblox. Without a file the client uses the values built into it.
-    let settings = orbis::read_all(c"/data/rostation/client/settings.json").and_then(|b| CString::new(b).ok());
+    let settings = crate::settings::load().and_then(|b| CString::new(b).ok());
     log(&format!("client: settings {}", settings.as_ref().map_or("built in".into(), |s| format!("{} bytes", s.as_bytes().len()))));
     let settings = settings.unwrap_or(c"{\"applicationSettings\":{}}".into());
     let mut code = 0;

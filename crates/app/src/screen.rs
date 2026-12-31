@@ -31,8 +31,13 @@ pub fn swap() {
     if start::began() && start::broken() { loop { orbis::sleep_us(1_000_000) } }
     if start::began() && FRAMES.fetch_add(1, SeqCst) < 3 { log("screen: Roblox shows a frame") }
     unsafe { gl::ps4glSwapBuffers() }
+    // Here no frame is being drawn. Another thread caught half of one in 0.11.1.
+    let n = WANTED.swap(0, SeqCst);
+    if n != 0 { picture(n) }
 }
 
+/// The number of the picture that the next `swap` takes, or 0.
+static WANTED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// A small picture of what is on the screen, for reports.
 fn picture(n: u32) {
     const W: usize = 480;
@@ -58,7 +63,7 @@ pub fn give(mut input: impl FnMut()) {
         input();
         orbis::sleep_us(4000);
         let now = orbis::now_us();
-        if pictures < 6 && FRAMES.load(SeqCst) > 2 && now - t0 > [3, 8, 15, 30, 60, 120][pictures] * 1_000_000 { pictures += 1; picture(pictures as u32) }
+        if pictures < 6 && FRAMES.load(SeqCst) > 2 && now - t0 > [3, 8, 15, 30, 60, 120][pictures] * 1_000_000 { pictures += 1; WANTED.store(pictures as u32, SeqCst) }
         if now - last < 5_000_000 { continue }
         let n = FRAMES.load(SeqCst);
         if now - t0 < 130_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }

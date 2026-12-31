@@ -15,6 +15,7 @@ mod memory;
 mod net;
 mod orbis;
 mod screen;
+mod settings;
 mod start;
 mod system;
 mod text;

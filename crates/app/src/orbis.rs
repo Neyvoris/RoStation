@@ -164,8 +164,10 @@ pub fn log_in_background() {
             sleep_us(10_000);
             let text = LINES.with(core::mem::take);
             if text.is_empty() { continue }
-            let t = [now_us(), { unsafe { append(c"a", text.as_bytes()) } now_us() }, { if let Ok(c) = CString::new(text) { unsafe { sceKernelDebugOutText(0, c"%s".as_ptr(), c.as_ptr()); } } now_us() }];
-            if t[2] - t[0] > 200_000 && slow < 20 { slow += 1; log(&format!("log: the file took {} ms, the debug output {} ms", (t[1] - t[0]) / 1000, (t[2] - t[1]) / 1000)) }
+            // Not to the debug output too: on the PS4 one call held this thread for 2.5 s while shaders were compiled.
+            let t = now_us();
+            unsafe { append(c"a", text.as_bytes()) }
+            if now_us() - t > 200_000 && slow < 20 { slow += 1; log(&format!("log: the file took {} ms", (now_us() - t) / 1000)) }
         }
     }
     let mut t = 0;

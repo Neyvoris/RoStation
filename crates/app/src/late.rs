@@ -6,20 +6,22 @@ use crate::orbis;
 use alloc::format;
 use core::{ffi::{c_char, c_int, c_void}, ptr, sync::atomic::{AtomicI32, AtomicUsize, Ordering::*}};
 
-#[derive(Clone, Copy, PartialEq)] pub enum Lib { Kernel, Net }
+#[derive(Clone, Copy, PartialEq)] pub enum Lib { Kernel, Net, Ssl, Http }
 extern "C" {
     fn sceKernelDlsym(h: c_int, n: *const c_char, o: *mut usize) -> c_int;
     fn sceKernelLoadStartModule(p: *const c_char, n: usize, a: *const c_void, f: u32, o: *mut c_void, r: *mut c_int) -> c_int;
 }
 
 unsafe fn handle(l: Lib) -> c_int {
-    static HANDLES: [AtomicI32; 2] = [const { AtomicI32::new(0) }; 2];
+    static HANDLES: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
     let h = &HANDLES[l as usize];
     let known = h.load(Acquire);
     if known != 0 { return known }
     let names: &[&core::ffi::CStr] = match l {
         Lib::Kernel => &[c"libkernel.sprx", c"/system/common/lib/libkernel.sprx"],
         Lib::Net => &[c"libSceNet.sprx", c"/system/common/lib/libSceNet.sprx"],
+        Lib::Ssl => &[c"libSceSsl.sprx", c"/system/common/lib/libSceSsl.sprx"],
+        Lib::Http => &[c"libSceHttp.sprx", c"/system/common/lib/libSceHttp.sprx"],
     };
     let mut r = -1;
     for n in names {
