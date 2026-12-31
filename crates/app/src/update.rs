@@ -19,12 +19,27 @@ fn number(s: &str) -> Option<[u32; 3]> {
 }
 fn read(p: &CStr) -> Option<[u32; 3]> { number(core::str::from_utf8(&orbis::read_file::<32>(p)?).ok()?) }
 
+/// The system refuses to overwrite a running program over FTP. So the running file gets another
+/// name and an equal copy takes its place, which the next version may replace at any time.
+fn make_replaceable() -> String {
+    const COPY: &CStr = c"/data/rostation/update/copy.bin";
+    const RUNNING: &CStr = c"/data/rostation/update/running.bin";
+    let t = orbis::now_us();
+    if !orbis::copy_file(EBOOT, COPY) { orbis::remove_file(COPY); return "copy failed, close the program before the next update".into() }
+    orbis::remove_file(RUNNING);
+    let r = orbis::rename_file(EBOOT, RUNNING);
+    if r < 0 { orbis::remove_file(COPY); return format!("rename failed {r:#x}, close the program before the next update") }
+    let r = orbis::rename_file(COPY, EBOOT);
+    if r < 0 { let back = orbis::rename_file(RUNNING, EBOOT); return format!("rename failed {r:#x}, put back {back:#x}") }
+    format!("replaceable while running, {} ms", (orbis::now_us() - t) / 1000)
+}
+
 /// Does not return when a newer version starts. Otherwise says why this one keeps running.
 pub fn start_newest(skip: bool) -> String {
     let own = number(env!("CARGO_PKG_VERSION")).unwrap();
     let Some(new) = read(VERSION) else { return "none delivered".into() };
     let name = format!("{}.{}.{}", new[0], new[1], new[2]);
-    if new == own { return "this is the delivered version".into() }
+    if new == own { return format!("this is the delivered version, {}", make_replaceable()) }
     if new < own { return format!("{name} is older, ignored") }
     if skip { return format!("{name} skipped with L1") }
     if read(TRYING) == Some(new) { return format!("{name} did not start last time, ignored") }

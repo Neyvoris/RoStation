@@ -1,0 +1,324 @@
+//! Android files on top of PS4 ones.
+//!
+//! Android code sees its own file tree, kept in /data/rostation/root: `/data/data/x` is
+//! `/data/rostation/root/data/data/x`. Paths are cleaned first, so `..` cannot leave the tree.
+//! Files of a real Android system, such as `/proc/cpuinfo`, are simply absent.
+//! Standard output and error go to the log. The current directory is `/`.
+#![allow(clashing_extern_declarations)]
+use crate::{memory::now_tv, orbis, threads::{android_error, code, fail}};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
+use core::{ffi::{c_char, c_int, c_long, c_void, CStr}, ptr, sync::atomic::{AtomicU32, Ordering::*}};
+
+type P = *mut c_void;
+type S = *const c_char;
+extern "C" {
+    fn __error() -> *mut c_int;
+    fn sceKernelOpen(p: S, flags: c_int, mode: u32) -> c_int;
+    fn sceKernelClose(fd: c_int) -> c_int;
+    fn sceKernelRead(fd: c_int, p: P, n: usize) -> isize;
+    fn sceKernelWrite(fd: c_int, p: *const c_void, n: usize) -> isize;
+    fn sceKernelWritev(fd: c_int, v: *const c_void, n: c_int) -> isize;
+    #[link_name = "sceKernelPread"] fn k_pread(fd: c_int, p: P, n: usize, at: i64) -> isize;
+    fn sceKernelPwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize;
+    fn sceKernelLseek(fd: c_int, at: i64, from: c_int) -> i64;
+    fn sceKernelStat(p: S, s: *mut Stat) -> c_int;
+    fn sceKernelFstat(fd: c_int, s: *mut Stat) -> c_int;
+    fn sceKernelMkdir(p: S, mode: u32) -> c_int;
+    fn sceKernelRmdir(p: S) -> c_int;
+    fn sceKernelUnlink(p: S) -> c_int;
+    fn sceKernelRename(a: S, b: S) -> c_int;
+    fn sceKernelFsync(fd: c_int) -> c_int;
+    fn sceKernelFtruncate(fd: c_int, n: i64) -> c_int;
+    fn sceKernelFchmod(fd: c_int, mode: u32) -> c_int;
+    fn sceKernelGetdents(fd: c_int, p: *mut u8, n: c_int) -> c_int;
+    fn sceKernelUtimes(p: S, t: *const [c_long; 4]) -> c_int;
+    fn sceKernelFcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    #[link_name = "pipe"] fn k_pipe(fd: *mut c_int) -> c_int;
+    #[link_name = "malloc"] fn c_malloc(n: usize) -> *mut u8;
+    #[link_name = "fopen"] fn c_fopen(p: S, m: S) -> P;
+    #[link_name = "fdopen"] fn c_fdopen(fd: c_int, m: S) -> P;
+    #[link_name = "fclose"] fn c_fclose(f: P) -> c_int;
+    #[link_name = "fflush"] fn c_fflush(f: P) -> c_int;
+    #[link_name = "fread"] fn c_fread(p: P, s: usize, n: usize, f: P) -> usize;
+    #[link_name = "fwrite"] fn c_fwrite(p: *const c_void, s: usize, n: usize, f: P) -> usize;
+    #[link_name = "fgetc"] fn c_fgetc(f: P) -> c_int;
+    #[link_name = "ungetc"] fn c_ungetc(c: c_int, f: P) -> c_int;
+    #[link_name = "fgets"] fn c_fgets(p: *mut c_char, n: c_int, f: P) -> *mut c_char;
+    #[link_name = "fseeko"] fn c_fseek(f: P, at: i64, from: c_int) -> c_int;
+    #[link_name = "ftello"] fn c_ftell(f: P) -> i64;
+    #[link_name = "feof"] fn c_feof(f: P) -> c_int;
+    #[link_name = "ferror"] fn c_ferror(f: P) -> c_int;
+    #[link_name = "clearerr"] fn c_clearerr(f: P);
+    #[link_name = "fileno"] fn c_fileno(f: P) -> c_int;
+    #[link_name = "setvbuf"] fn c_setvbuf(f: P, b: *mut c_char, m: c_int, n: usize) -> c_int;
+    // native/varargs.c
+    fn rs_fprintf(f: P, s: S, ...) -> c_int;
+    fn rs_printf(s: S, ...) -> c_int;
+    fn rs_fscanf(f: P, s: S, ...) -> c_int;
+    fn rs_vfprintf(f: P, s: S, a: P) -> c_int;
+    fn vasprintf(o: *mut *mut c_char, s: S, a: P) -> c_int;
+}
+
+#[repr(C)] #[derive(Clone, Copy)]
+struct Stat { dev: u32, ino: u32, mode: u16, nlink: u16, uid: u32, gid: u32, rdev: u32, times: [c_long; 6], size: i64, blocks: i64, blksize: u32, _flags: u32, _gen: u32, _spare: u32, _birth: [c_long; 2], _more: [u64; 4] }
+const _: () = assert!(core::mem::offset_of!(Stat, size) == 72 && core::mem::offset_of!(Stat, _birth) == 104);
+#[repr(C)]
+struct AndroidStat { dev: u64, ino: u64, nlink: u64, mode: u32, uid: u32, gid: u32, _pad: u32, rdev: u64, size: i64, blksize: i64, blocks: i64, times: [c_long; 6], _more: [u64; 3] }
+const _: () = assert!(core::mem::size_of::<AndroidStat>() == 144);
+
+const ROOT: &str = "/data/rostation/root";
+/// `/a/./b//../c` becomes `/a/c`.
+fn clean(p: &[u8]) -> Vec<u8> {
+    let mut out: Vec<&[u8]> = Vec::new();
+    for part in p.split(|c| *c == b'/') { match part { b"" | b"." => {} b".." => { out.pop(); } _ => out.push(part) } }
+    let mut s = Vec::new();
+    for part in out { s.push(b'/'); s.extend_from_slice(part) }
+    if s.is_empty() { s.push(b'/') }
+    s
+}
+/// The PS4 path of an Android path, ending with 0.
+unsafe fn path(p: S) -> Result<Vec<u8>, c_int> {
+    if p.is_null() { return Err(14) }
+    let p = CStr::from_ptr(p).to_bytes();
+    if p.is_empty() { return Err(2) }
+    let p = clean(p);
+    let mut out = match &p[..] { b"/dev/null" | b"/dev/zero" | b"/dev/random" | b"/dev/urandom" => Vec::new(), _ => Vec::from(ROOT.as_bytes()) };
+    out.extend_from_slice(&p);
+    if out.len() > 1023 { return Err(36) }
+    out.push(0);
+    Ok(out)
+}
+fn int(r: Result<c_int, c_int>) -> c_int { r.unwrap_or_else(fail) }
+fn done(r: c_int) -> c_int { if r < 0 { fail(code(r)) } else { r } }
+fn long(r: isize) -> isize { if r < 0 { fail(code(r as c_int)) as isize } else { r } }
+unsafe fn with(p: S, f: impl FnOnce(S) -> c_int) -> c_int { int(path(p).map(|p| done(f(p.as_ptr().cast())))) }
+/// The C library here leaves a PS4 error number behind.
+unsafe fn translate() { *__error() = android_error(*__error()) }
+
+/// Files the client looked for and did not get. The first ones are the most telling.
+unsafe fn missing(p: S, e: c_int) {
+    static N: AtomicU32 = AtomicU32::new(0);
+    if !p.is_null() && N.fetch_add(1, Relaxed) < 200 { orbis::log(&format!("Android code: open({}) failed with {e}", CStr::from_ptr(p).to_string_lossy())) }
+}
+
+const FLAGS: [(c_int, c_int); 9] = [(0x40, 0x200), (0x80, 0x800), (0x200, 0x400), (0x400, 8), (0x800, 4), (0x10000, 0x20000), (0x20000, 0x100), (0x80000, 0x100000), (0x101000, 0x80)];
+fn to_ps4(f: c_int) -> c_int { FLAGS.iter().filter(|(a, _)| f & a == *a).fold(f & 3, |v, (_, b)| v | b) }
+fn to_android(f: c_int) -> c_int { FLAGS.iter().filter(|(_, b)| f & b == *b).fold(f & 3, |v, (a, _)| v | a) }
+unsafe extern "C" fn open(p: S, flags: c_int, mode: u32) -> c_int {
+    let r = with(p, |p| sceKernelOpen(p, to_ps4(flags), mode));
+    if r < 0 { missing(p, *__error()) }
+    r
+}
+unsafe extern "C" fn close(fd: c_int) -> c_int { done(sceKernelClose(fd)) }
+unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { long(sceKernelRead(fd, p, n)) }
+unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } long(sceKernelWrite(fd, p, n)) }
+unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize { long(sceKernelWritev(fd, v, n)) }
+unsafe extern "C" fn pread(fd: c_int, p: P, n: usize, at: i64) -> isize { long(k_pread(fd, p, n, at)) }
+unsafe extern "C" fn pwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize { long(sceKernelPwrite(fd, p, n, at)) }
+unsafe extern "C" fn lseek(fd: c_int, at: i64, from: c_int) -> i64 { long(sceKernelLseek(fd, at, from) as isize) as i64 }
+unsafe fn fits(n: usize, cap: usize) { crate::bionic::check(n <= cap, "read or write") }
+unsafe extern "C" fn read_chk(fd: c_int, p: P, n: usize, cap: usize) -> isize { fits(n, cap); read(fd, p, n) }
+unsafe extern "C" fn write_chk(fd: c_int, p: *const c_void, n: usize, cap: usize) -> isize { fits(n, cap); write(fd, p, n) }
+unsafe extern "C" fn pread_chk(fd: c_int, p: P, n: usize, at: i64, cap: usize) -> isize { fits(n, cap); pread(fd, p, n, at) }
+unsafe extern "C" fn pipe(fd: *mut c_int) -> c_int { let r = k_pipe(fd); if r < 0 { translate() } r }
+unsafe extern "C" fn fsync(fd: c_int) -> c_int { done(sceKernelFsync(fd)) }
+unsafe extern "C" fn ftruncate(fd: c_int, n: i64) -> c_int { done(sceKernelFtruncate(fd, n)) }
+unsafe extern "C" fn fchmod(fd: c_int, m: u32) -> c_int { done(sceKernelFchmod(fd, m)) }
+/// Makes the file long enough. The space itself is not promised here.
+unsafe extern "C" fn fallocate(fd: c_int, at: i64, n: i64) -> c_int {
+    if at < 0 || n <= 0 { return 22 }
+    let mut s: Stat = core::mem::zeroed();
+    let mut r = sceKernelFstat(fd, &mut s);
+    if r >= 0 && s.size < at + n { r = sceKernelFtruncate(fd, at + n) }
+    code(r)
+}
+unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
+    match cmd {
+        0..=2 => done(sceKernelFcntl(fd, cmd, arg)),
+        3 => { let r = done(sceKernelFcntl(fd, 3, 0usize)); if r < 0 { r } else { to_android(r) } }
+        4 => done(sceKernelFcntl(fd, 4, to_ps4(arg as c_int) as usize)),
+        // Record locks only work between processes, and there is one.
+        5 => { *(arg as *mut i16) = 2; 0 }
+        6 | 7 => 0,
+        1030 => done(sceKernelFcntl(fd, 17, arg)),
+        _ => { orbis::log(&format!("Android code: fcntl command {cmd} is not known here")); fail(22) }
+    }
+}
+
+unsafe fn convert(r: c_int, s: &Stat, o: *mut AndroidStat) -> c_int {
+    if r < 0 { return fail(code(r)) }
+    *o = AndroidStat { dev: s.dev as u64, ino: s.ino as u64, nlink: s.nlink as u64, mode: s.mode as u32, uid: s.uid, gid: s.gid, _pad: 0, rdev: s.rdev as u64,
+        size: s.size, blksize: s.blksize as i64, blocks: s.blocks, times: s.times, _more: [0; 3] };
+    0
+}
+unsafe extern "C" fn stat(p: S, o: *mut AndroidStat) -> c_int { let mut s: Stat = core::mem::zeroed(); int(path(p).map(|p| convert(sceKernelStat(p.as_ptr().cast(), &mut s), &s, o))) }
+unsafe extern "C" fn fstat(fd: c_int, o: *mut AndroidStat) -> c_int { let mut s: Stat = core::mem::zeroed(); convert(sceKernelFstat(fd, &mut s), &s, o) }
+unsafe extern "C" fn access(p: S, _mode: c_int) -> c_int { let mut s: Stat = core::mem::zeroed(); with(p, |p| sceKernelStat(p, &mut s)) }
+unsafe extern "C" fn mkdir(p: S, mode: u32) -> c_int { with(p, |p| sceKernelMkdir(p, mode)) }
+unsafe extern "C" fn rmdir(p: S) -> c_int { with(p, |p| sceKernelRmdir(p)) }
+unsafe extern "C" fn unlink(p: S) -> c_int { with(p, |p| sceKernelUnlink(p)) }
+unsafe extern "C" fn remove(p: S) -> c_int {
+    let mut s: Stat = core::mem::zeroed();
+    with(p, |p| { let r = sceKernelStat(p, &mut s); if r < 0 { r } else if s.mode & 0xf000 == 0x4000 { sceKernelRmdir(p) } else { sceKernelUnlink(p) } })
+}
+unsafe extern "C" fn rename(a: S, b: S) -> c_int { int(path(b).map(|b| with(a, |a| sceKernelRename(a, b.as_ptr().cast())))) }
+unsafe extern "C" fn utimes(p: S, t: *const [c_long; 4]) -> c_int {
+    let now = now_tv();
+    let own = [now[0], now[1], now[0], now[1]];
+    with(p, |p| sceKernelUtimes(p, if t.is_null() { &own } else { t }))
+}
+unsafe extern "C" fn utime(p: S, t: *const [c_long; 2]) -> c_int { if t.is_null() { utimes(p, ptr::null()) } else { utimes(p, &[(*t)[0], 0, (*t)[1], 0]) } }
+/// The tree has no links.
+unsafe extern "C" fn readlink(p: S, _o: *mut c_char, _n: usize) -> isize { if access(p, 0) < 0 { -1 } else { fail(22) as isize } }
+unsafe extern "C" fn getcwd(o: *mut u8, n: usize) -> *mut u8 {
+    let o = if o.is_null() { c_malloc(n.max(2)) } else if n < 2 { fail(34); return ptr::null_mut() } else { o };
+    *o = b'/'; *o.add(1) = 0;
+    o
+}
+unsafe extern "C" fn realpath(p: S, o: *mut u8) -> *mut u8 {
+    if access(p, 0) < 0 { return ptr::null_mut() }
+    let s = clean(CStr::from_ptr(p).to_bytes());
+    let o = if o.is_null() { c_malloc(4096) } else { o };
+    ptr::copy_nonoverlapping(s.as_ptr(), o, s.len());
+    *o.add(s.len()) = 0;
+    o
+}
+
+struct Dir { fd: c_int, at: usize, len: usize, n: i64, buf: [u8; 4096], out: [u64; 35] }
+unsafe extern "C" fn opendir(p: S) -> *mut Dir {
+    let fd = with(p, |p| sceKernelOpen(p, 0x20000, 0));
+    if fd < 0 { return ptr::null_mut() }
+    Box::into_raw(Box::new(Dir { fd, at: 0, len: 0, n: 0, buf: [0; 4096], out: [0; 35] }))
+}
+unsafe extern "C" fn readdir(d: *mut Dir) -> *mut u64 {
+    let d = &mut *d;
+    loop {
+        if d.at >= d.len {
+            let r = sceKernelGetdents(d.fd, d.buf.as_mut_ptr(), 4096);
+            if r <= 0 { if r < 0 { fail(code(r)); } return ptr::null_mut() }
+            (d.at, d.len) = (0, r as usize);
+        }
+        let e = &d.buf[d.at..];
+        let size = u16::from_le_bytes([e[4], e[5]]) as usize;
+        if size < 8 { d.at = d.len; continue }
+        let ino = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+        let (kind, len) = (e[6], e[7] as usize);
+        let name = &e[8..8 + len.min(size - 8)];
+        d.at += size;
+        if ino == 0 && name.is_empty() { continue }
+        d.n += 1;
+        // u64 inode, i64 position, u16 size, u8 type, name
+        let o = d.out.as_mut_ptr().cast::<u8>();
+        d.out[0] = ino as u64;
+        d.out[1] = d.n as u64;
+        o.add(16).cast::<u16>().write(280);
+        *o.add(18) = kind;
+        ptr::copy_nonoverlapping(name.as_ptr(), o.add(19), name.len());
+        *o.add(19 + name.len()) = 0;
+        return d.out.as_mut_ptr()
+    }
+}
+unsafe extern "C" fn closedir(d: *mut Dir) -> c_int { let d = Box::from_raw(d); close(d.fd) }
+
+// Streams. `__sF` holds Android's three standard ones, 152 bytes each; others are PS4 streams.
+static STD: [u64; 57] = [0; 57];
+#[repr(transparent)] struct Shared<T>(T);
+unsafe impl<T> Sync for Shared<T> {}
+static STDIN: Shared<*const u64> = Shared(&raw const STD as _);
+static STDOUT: Shared<*const u64> = Shared(unsafe { (&raw const STD as *const u64).add(19) });
+static STDERR: Shared<*const u64> = Shared(unsafe { (&raw const STD as *const u64).add(38) });
+static NO_ENV: Shared<*const u64> = Shared(ptr::null());
+static ENVIRON: Shared<*const Shared<*const u64>> = Shared(&raw const NO_ENV);
+fn is_std(f: P) -> bool { (f as usize).wrapping_sub(&raw const STD as usize) < 456 }
+
+/// Standard output for native/varargs.c and the functions here.
+#[no_mangle] unsafe extern "C" fn rs_std_write(p: *const u8, n: usize) { say(p, n) }
+#[no_mangle] extern "C" fn rs_is_std(f: P) -> c_int { is_std(f) as c_int }
+unsafe fn say(p: *const u8, n: usize) {
+    let s = String::from_utf8_lossy(core::slice::from_raw_parts(p, n)).into_owned();
+    if !s.trim().is_empty() { orbis::log(&format!("[output] {}", s.trim_end())) }
+}
+
+unsafe extern "C" fn fopen(p: S, m: S) -> P {
+    let f = match path(p) { Ok(k) => { let f = c_fopen(k.as_ptr().cast(), m); if f.is_null() { translate() } f } Err(e) => { fail(e); ptr::null_mut() } };
+    if f.is_null() { missing(p, *__error()) }
+    f
+}
+unsafe extern "C" fn fdopen(fd: c_int, m: S) -> P { let f = c_fdopen(fd, m); if f.is_null() { translate() } f }
+unsafe extern "C" fn fclose(f: P) -> c_int { if is_std(f) { 0 } else { c_fclose(f) } }
+unsafe extern "C" fn fflush(f: P) -> c_int { if is_std(f) { 0 } else { let r = c_fflush(f); if r != 0 { translate() } r } }
+unsafe extern "C" fn fread(p: P, s: usize, n: usize, f: P) -> usize { if is_std(f) { 0 } else { c_fread(p, s, n, f) } }
+unsafe extern "C" fn fread_chk(p: P, s: usize, n: usize, f: P, cap: usize) -> usize { fits(s.saturating_mul(n), cap); fread(p, s, n, f) }
+unsafe extern "C" fn fwrite(p: *const c_void, s: usize, n: usize, f: P) -> usize { if is_std(f) { say(p.cast(), s * n); return n } let r = c_fwrite(p, s, n, f); if r < n { translate() } r }
+unsafe extern "C" fn fwrite_chk(p: *const c_void, s: usize, n: usize, f: P, cap: usize) -> usize { fits(s.saturating_mul(n), cap); fwrite(p, s, n, f) }
+unsafe extern "C" fn fgetc(f: P) -> c_int { if is_std(f) { -1 } else { c_fgetc(f) } }
+unsafe extern "C" fn ungetc(c: c_int, f: P) -> c_int { if is_std(f) { -1 } else { c_ungetc(c, f) } }
+unsafe extern "C" fn fgets(p: *mut c_char, n: c_int, f: P) -> *mut c_char { if is_std(f) { ptr::null_mut() } else { c_fgets(p, n, f) } }
+unsafe extern "C" fn fputc(c: c_int, f: P) -> c_int { let b = c as u8; if fwrite((&raw const b).cast(), 1, 1, f) == 1 { b as c_int } else { -1 } }
+unsafe extern "C" fn fputs(s: S, f: P) -> c_int { let n = CStr::from_ptr(s).count_bytes(); if fwrite(s.cast(), 1, n, f) == n { 1 } else { -1 } }
+unsafe extern "C" fn puts(s: S) -> c_int { say(s.cast(), CStr::from_ptr(s).count_bytes()); 1 }
+unsafe extern "C" fn fseek(f: P, at: i64, from: c_int) -> c_int { if is_std(f) { return fail(29) } let r = c_fseek(f, at, from); if r < 0 { translate() } r }
+unsafe extern "C" fn ftell(f: P) -> i64 { if is_std(f) { return fail(29) as i64 } let r = c_ftell(f); if r < 0 { translate() } r }
+unsafe extern "C" fn feof(f: P) -> c_int { if is_std(f) { (f as usize == &raw const STD as usize) as c_int } else { c_feof(f) } }
+unsafe extern "C" fn ferror(f: P) -> c_int { if is_std(f) { 0 } else { c_ferror(f) } }
+unsafe extern "C" fn clearerr(f: P) { if !is_std(f) { c_clearerr(f) } }
+unsafe extern "C" fn fileno(f: P) -> c_int { if is_std(f) { ((f as usize - &raw const STD as usize) / 152) as c_int } else { c_fileno(f) } }
+unsafe extern "C" fn setvbuf(f: P, b: *mut c_char, m: c_int, n: usize) -> c_int { if is_std(f) { 0 } else { c_setvbuf(f, b, m, n) } }
+
+extern "C" fn getenv(_n: S) -> S { ptr::null() }
+
+pub fn symbol(name: &str) -> Option<usize> {
+    crate::bionic::table! { name;
+        "open" => open, "__open_2" => open, "close" => close, "read" => read, "write" => write, "writev" => writev,
+        "pread" => pread, "pread64" => pread, "pwrite" => pwrite, "lseek" => lseek, "__read_chk" => read_chk, "__write_chk" => write_chk, "__pread_chk" => pread_chk,
+        "pipe" => pipe, "fsync" => fsync, "ftruncate" => ftruncate, "fchmod" => fchmod, "posix_fallocate" => fallocate, "fcntl" => fcntl,
+        "stat" => stat, "lstat" => stat, "fstat" => fstat, "access" => access, "mkdir" => mkdir, "rmdir" => rmdir, "unlink" => unlink, "remove" => remove,
+        "rename" => rename, "utime" => utime, "utimes" => utimes, "readlink" => readlink, "__readlink_chk" => readlink, "getcwd" => getcwd, "realpath" => realpath,
+        "opendir" => opendir, "readdir" => readdir, "closedir" => closedir,
+        "__sF" => &raw const STD, "stdin" => &raw const STDIN, "stdout" => &raw const STDOUT, "stderr" => &raw const STDERR,
+        "fopen" => fopen, "fdopen" => fdopen, "fclose" => fclose, "fflush" => fflush, "fread" => fread, "__fread_chk" => fread_chk,
+        "fwrite" => fwrite, "__fwrite_chk" => fwrite_chk, "fgetc" => fgetc, "getc" => fgetc, "ungetc" => ungetc, "fgets" => fgets, "fputc" => fputc,
+        "fputs" => fputs, "puts" => puts, "fseek" => fseek, "fseeko" => fseek, "ftell" => ftell, "ftello" => ftell, "feof" => feof, "ferror" => ferror,
+        "clearerr" => clearerr, "fileno" => fileno, "setvbuf" => setvbuf,
+        "fprintf" => rs_fprintf, "printf" => rs_printf, "vfprintf" => rs_vfprintf, "fscanf" => rs_fscanf, "vasprintf" => vasprintf,
+        "getenv" => getenv, "environ" => &raw const ENVIRON,
+    }
+}
+
+pub fn selftest() -> Result<usize, String> {
+    let mut n = 0;
+    macro_rules! want { ($n:literal, $e:expr) => { if !$e { return Err(format!("{}, errno {}", $n, *__error())) } n += 1; } }
+    unsafe {
+        orbis::make_dir(c"/data/rostation/root");
+        let (dir, a, b) = (c"/check/".as_ptr(), c"/check/./a.txt".as_ptr(), c"/x/../check/b.txt".as_ptr());
+        remove(a); remove(b); rmdir(dir);
+        want!("mkdir", mkdir(dir, 0o755) == 0 && mkdir(dir, 0o755) == -1 && *__error() == 17);
+        let fd = open(a, 0x80000 | 0x40 | 0x200 | 2, 0o644);
+        want!("open", fd >= 0);
+        want!("write, lseek, read", { let mut v = [0u8; 8]; write(fd, c"rostation".as_ptr().cast(), 9) == 9 && lseek(fd, 2, 0) == 2 && read(fd, v.as_mut_ptr().cast(), 8) == 7 && &v == b"station\0" });
+        want!("pwrite, pread", { let mut v = [0u8; 2]; pwrite(fd, c"RO".as_ptr().cast(), 2, 0) == 2 && pread(fd, v.as_mut_ptr().cast(), 2, 0) == 2 && &v == b"RO" });
+        let mut s: AndroidStat = core::mem::zeroed();
+        want!("fstat", fstat(fd, &mut s) == 0 && s.size == 9 && s.mode & 0xf000 == 0x8000);
+        want!("fcntl", fcntl(fd, 3, 0) & 3 == 2);
+        want!("close", close(fd) == 0 && close(fd) == -1 && *__error() == 9);
+        want!("open with O_EXCL", open(a, 0xc1, 0o644) == -1 && *__error() == 17);
+        want!("rename", rename(a, b) == 0 && access(a, 0) == -1 && *__error() == 2 && access(b, 0) == 0);
+        want!("stat of a directory", stat(dir, &mut s) == 0 && s.mode & 0xf000 == 0x4000);
+        let d = opendir(dir);
+        want!("opendir", !d.is_null());
+        let mut found = false;
+        loop { let e = readdir(d); if e.is_null() { break } found |= CStr::from_ptr(e.cast::<c_char>().add(19)) == c"b.txt" }
+        want!("readdir", closedir(d) == 0 && found);
+        let f = fopen(b, c"r+".as_ptr());
+        want!("fopen", !f.is_null());
+        want!("fgets, fgetc, feof", { let mut v = [0; 4]; !fgets(v.as_mut_ptr(), 4, f).is_null() && CStr::from_ptr(v.as_ptr()) == c"ROs" && fgetc(f) == b't' as c_int && feof(f) == 0 });
+        want!("fprintf, ftell, fscanf", { fseek(f, 0, 0); let mut v = 0i32; rs_fprintf(f, c"%d %s".as_ptr(), 42i32, c"ok".as_ptr()) == 5 && ftell(f) == 5 && fseek(f, 0, 0) == 0 && rs_fscanf(f, c"%d".as_ptr(), &mut v) == 1 && v == 42 });
+        want!("fclose", fclose(f) == 0);
+        want!("realpath", { let mut v = [0u8; 4096]; !realpath(b, v.as_mut_ptr()).is_null() && v.starts_with(b"/check/b.txt\0") });
+        want!("paths stay inside", path(c"/../../etc/x".as_ptr()).is_ok_and(|p| p == b"/data/rostation/root/etc/x\0"));
+        want!("fopen of a missing file", c_fopen(c"/data/rostation/root/check/none".as_ptr(), c"r".as_ptr()).is_null() && { translate(); *__error() == 2 });
+        want!("remove", remove(b) == 0 && remove(dir) == 0 && access(dir, 0) == -1);
+        want!("pipe", { let (mut p, mut v) = ([0; 2], [0u8; 2]); pipe(p.as_mut_ptr()) == 0 && write(p[1], c"ab".as_ptr().cast(), 2) == 2 && read(p[0], v.as_mut_ptr().cast(), 2) == 2 && &v == b"ab" && close(p[0]) == 0 && close(p[1]) == 0 });
+    }
+    Ok(n)
+}

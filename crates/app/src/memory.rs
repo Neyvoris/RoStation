@@ -190,6 +190,8 @@ unsafe extern "C" fn gettimeofday(t: *mut [c_long; 2], zone: *mut [c_int; 2]) ->
     match code(sceKernelGettimeofday(t)) { 0 => 0, e => fail(e) }
 }
 
+pub fn now_tv() -> [c_long; 2] { let mut t = [0; 2]; unsafe { sceKernelGettimeofday(&mut t); } t }
+
 pub fn symbol(name: &str) -> Option<usize> {
     crate::bionic::table! { name;
         "mmap" => mmap, "munmap" => munmap, "mprotect" => mprotect, "madvise" => madvise, "mremap" => mremap,

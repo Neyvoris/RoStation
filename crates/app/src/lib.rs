@@ -5,6 +5,7 @@
 #![no_std]
 extern crate alloc;
 mod bionic;
+mod files;
 mod gl;
 mod memory;
 mod orbis;
@@ -148,6 +149,8 @@ fn client_test() -> Result<String, String> {
     log(&format!("threads and locks: {tests} checks passed"));
     let tests = memory::selftest().map_err(|n| format!("memory check failed: {n}"))?;
     log(&format!("memory: {tests} checks passed"));
+    let tests = files::selftest().map_err(|n| format!("file check failed: {n}"))?;
+    log(&format!("files: {tests} checks passed"));
     log("client library: reading");
     let (file, n, len) = orbis::map_file(c"/data/rostation/client/libroblox.so")?;
     let t1 = orbis::now_us();

@@ -7,7 +7,7 @@
 //! - `wchar_t` is 32-bit on Android and 16-bit in this C library, so its `wcs*` and `mbs*`
 //!   functions cannot be used;
 //! - error numbers, `struct stat`, sockets and signals have other layouts or values;
-//! - threads are in `threads.rs` and memory mappings in `memory.rs`.
+//! - threads are in `threads.rs` memory mappings in `memory.rs`, files in `files.rs`.
 #![allow(clashing_extern_declarations)]
 use crate::orbis;
 use alloc::format;
@@ -54,7 +54,7 @@ extern "C" {
 }
 
 /// Android's checked functions stop the program when a buffer is too small.
-unsafe fn check(ok: bool, what: &str) {
+pub unsafe fn check(ok: bool, what: &str) {
     if !ok { orbis::log(&format!("Android code: {what}: buffer overflow prevented, stopping")); abort() }
 }
 unsafe extern "C" fn memcpy_chk(d: *mut u8, s: *const u8, n: usize, cap: usize) -> *mut u8 { check(n <= cap, "memcpy"); core::ptr::copy_nonoverlapping(s, d, n); d }
@@ -175,7 +175,7 @@ pub fn symbol(name: &str) -> Option<usize> {
         "towlower_l" => towlower_l, "towupper_l" => towupper_l,
         "wcslen" => wcslen, "wmemchr" => wmemchr, "wmemcmp" => wmemcmp, "btowc" => btowc, "wctob" => wctob,
         "__ctype_get_mb_cur_max" => mb_cur_max, "__cxa_atexit" => cxa_atexit, "__cxa_finalize" => cxa_finalize,
-    }.or_else(|| passed_on(name)).or_else(|| crate::threads::symbol(name)).or_else(|| crate::memory::symbol(name))
+    }.or_else(|| passed_on(name)).or_else(|| crate::threads::symbol(name)).or_else(|| crate::memory::symbol(name)).or_else(|| crate::files::symbol(name))
 }
 
 /// Calls the functions the way Android code does, through their addresses, and checks known answers.

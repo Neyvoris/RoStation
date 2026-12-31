@@ -105,6 +105,30 @@ pub fn write_file(path: &core::ffi::CStr, b: &[u8]) -> bool {
         !f.is_null() && { let n = fwrite(b.as_ptr(), 1, b.len(), f); fclose(f) == 0 && n == b.len() }
     }
 }
+pub fn rename_file(a: &core::ffi::CStr, b: &core::ffi::CStr) -> i32 {
+    extern "C" { fn sceKernelRename(a: *const c_char, b: *const c_char) -> i32; }
+    unsafe { sceKernelRename(a.as_ptr(), b.as_ptr()) }
+}
+/// Copies a whole file. False when anything was cut short.
+pub fn copy_file(from: &core::ffi::CStr, to: &core::ffi::CStr) -> bool {
+    let mut b = alloc::vec![0u8; 1 << 20];
+    unsafe {
+        let (i, o) = (fopen(from.as_ptr(), c"rb".as_ptr()), fopen(to.as_ptr(), c"wb".as_ptr()));
+        let mut good = !i.is_null() && !o.is_null();
+        let mut total = 0;
+        while good {
+            let n = fread(b.as_mut_ptr(), 1, b.len(), i);
+            if n == 0 { break }
+            good = fwrite(b.as_ptr(), 1, n, o) == n;
+            total += n;
+        }
+        if good { extern "C" { fn ferror(f: *mut c_void) -> c_int; } good = ferror(i) == 0 && total > 0 }
+        if !i.is_null() { fclose(i); }
+        if !o.is_null() { good &= fclose(o) == 0 }
+        good
+    }
+}
+pub fn make_dir(path: &core::ffi::CStr) { unsafe { mkdir(path.as_ptr(), 0o777); } }
 pub fn remove_file(path: &core::ffi::CStr) { unsafe { unlink(path.as_ptr()); } }
 /// Replaces this process with another executable. Returns only when the system refuses.
 pub fn load_exec(path: &core::ffi::CStr) -> i32 { unsafe { sceSystemServiceLoadExec(path.as_ptr(), ptr::null()) } }
