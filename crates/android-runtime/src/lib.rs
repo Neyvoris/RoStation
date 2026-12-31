@@ -6,6 +6,7 @@
 #![no_std]
 extern crate alloc;
 pub mod input;
+pub mod ndk;
 use alloc::{boxed::Box, string::String};
 use core::{ffi::{c_char, c_void, CStr}, ptr, sync::atomic::{AtomicI32, AtomicPtr, Ordering::*}};
 use input::*;
@@ -16,6 +17,10 @@ pub struct Platform {
     pub sleep_us: fn(u32),
     /// Present the frame that was drawn.
     pub swap: fn(),
+    /// Makes a picture of this size beside the screen for OpenGL to draw into, 0 when it cannot.
+    pub offscreen: fn(i32, i32) -> usize,
+    /// Drawing goes to this picture now, 0 is the screen.
+    pub draw_to: fn(usize),
     /// libc, GLES and other platform symbols.
     pub symbol: fn(&str) -> Option<usize>,
     pub width: i32,
@@ -136,9 +141,10 @@ unsafe extern "C" fn egl_config_attrib(_d: *mut c_void, _c: *mut c_void, a: i32,
         0x3020 => 32,           // BUFFER_SIZE
         0x3021..=0x3024 => 8,   // ALPHA, BLUE, GREEN, RED
         0x3025 => 32,           // DEPTH_SIZE
-        0x3026 | 0x3031 | 0x3032 => 0, // STENCIL_SIZE, SAMPLES, SAMPLE_BUFFERS
+        0x3026 => 8,            // STENCIL_SIZE
+        0x3031 | 0x3032 => 0,   // SAMPLES, SAMPLE_BUFFERS
         0x302E => 1,            // NATIVE_VISUAL_ID: RGBA_8888
-        0x3033 => 4,            // SURFACE_TYPE: window
+        0x3033 => 5,            // SURFACE_TYPE: window, pbuffer
         0x3040 => 4,            // RENDERABLE_TYPE: ES2
         _ => { EGL_ERROR.store(EGL_BAD_ATTRIBUTE, Relaxed); return 0 }
     };
@@ -154,14 +160,33 @@ unsafe extern "C" fn egl_create_context(_d: *mut c_void, _c: *mut c_void, _s: *m
     ONE
 }
 static CONTEXT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-extern "C" fn egl_make_current(_d: *mut c_void, _a: *mut c_void, _b: *mut c_void, c: *mut c_void) -> u32 { CONTEXT.store(c, Release); 1 }
-/// One drawing thread is supported, so the context is not kept per thread.
-extern "C" fn egl_current_context() -> *mut c_void { CONTEXT.load(Acquire) }
-unsafe extern "C" fn egl_query_surface(_d: *mut c_void, _s: *mut c_void, a: i32, v: *mut i32) -> u32 {
-    *v = match a { 0x3057 => platform().width, 0x3056 => platform().height, _ => { EGL_ERROR.store(EGL_BAD_ATTRIBUTE, Relaxed); return 0 } };
+/// An offscreen surface. Its address is the EGLSurface; the window's is `ONE`.
+struct Pbuffer { w: i32, h: i32, picture: usize }
+static SURFACE: AtomicPtr<c_void> = AtomicPtr::new(ONE);
+unsafe extern "C" fn egl_create_pbuffer(_d: *mut c_void, _c: *mut c_void, mut a: *const i32) -> *mut c_void {
+    let (mut w, mut h) = (0, 0);
+    while !a.is_null() && *a != 0x3038 {
+        match *a { 0x3057 => w = *a.add(1), 0x3056 => h = *a.add(1), _ => {} }
+        a = a.add(2);
+    }
+    let picture = if w > 0 && h > 0 { (platform().offscreen)(w, h) } else { 0 };
+    if picture == 0 { EGL_ERROR.store(if w > 0 && h > 0 { 0x3003 } else { EGL_BAD_ATTRIBUTE }, Relaxed); return ptr::null_mut() } // BAD_ALLOC
+    Box::into_raw(Box::new(Pbuffer { w, h, picture })).cast()
+}
+unsafe extern "C" fn egl_make_current(_d: *mut c_void, draw: *mut c_void, _read: *mut c_void, c: *mut c_void) -> u32 {
+    CONTEXT.store(c, Release);
+    if !draw.is_null() && SURFACE.swap(draw, AcqRel) != draw { (platform().draw_to)(if draw == ONE { 0 } else { (*draw.cast::<Pbuffer>()).picture }) }
     1
 }
-extern "C" fn egl_swap(_d: *mut c_void, _s: *mut c_void) -> u32 { (platform().swap)(); 1 }
+/// One drawing thread is supported, so the context is not kept per thread.
+extern "C" fn egl_current_context() -> *mut c_void { CONTEXT.load(Acquire) }
+unsafe extern "C" fn egl_query_surface(_d: *mut c_void, s: *mut c_void, a: i32, v: *mut i32) -> u32 {
+    let (w, h) = if s == ONE { (platform().width, platform().height) } else { let p = &*s.cast::<Pbuffer>(); (p.w, p.h) };
+    *v = match a { 0x3057 => w, 0x3056 => h, _ => { EGL_ERROR.store(EGL_BAD_ATTRIBUTE, Relaxed); return 0 } };
+    1
+}
+/// An offscreen surface has nothing to show.
+extern "C" fn egl_swap(_d: *mut c_void, s: *mut c_void) -> u32 { if s == ONE { (platform().swap)() } 1 }
 /// The display is always vsynced, so only an interval of 1 is accepted.
 extern "C" fn egl_swap_interval(_d: *mut c_void, i: i32) -> u32 { (i == 1) as u32 }
 extern "C" fn egl_two(_d: *mut c_void, _x: *mut c_void) -> u32 { 1 }
@@ -181,8 +206,6 @@ table! {
     "ANativeWindow_getWidth" => win_width, "ANativeWindow_getHeight" => win_height,
     "ANativeWindow_getFormat" => win_format, "ANativeWindow_setBuffersGeometry" => win_set_geometry,
     "ANativeWindow_acquire" => win_ref, "ANativeWindow_release" => win_ref,
-    "ALooper_prepare" => looper_prepare, "ALooper_forThread" => looper_for_thread,
-    "ALooper_pollOnce" => looper_poll, "ALooper_pollAll" => looper_poll,
     "AInputQueue_attachLooper" => queue_attach, "AInputQueue_detachLooper" => queue_detach,
     "AInputQueue_hasEvents" => queue_has, "AInputQueue_getEvent" => queue_get,
     "AInputQueue_preDispatchEvent" => queue_predispatch, "AInputQueue_finishEvent" => queue_finish,
@@ -192,11 +215,14 @@ table! {
     "AMotionEvent_getPointerCount" => motion_pointers,
     "eglGetDisplay" => egl_get_display, "eglInitialize" => egl_initialize, "eglChooseConfig" => egl_choose_config,
     "eglGetConfigAttrib" => egl_config_attrib, "eglCreateWindowSurface" => egl_create_surface,
-    "eglCreateContext" => egl_create_context, "eglMakeCurrent" => egl_make_current, "eglQuerySurface" => egl_query_surface,
+    "eglCreatePbufferSurface" => egl_create_pbuffer, "eglCreateContext" => egl_create_context, "eglMakeCurrent" => egl_make_current, "eglQuerySurface" => egl_query_surface,
     "eglSwapBuffers" => egl_swap, "eglSwapInterval" => egl_swap_interval, "eglDestroySurface" => egl_two,
     "eglDestroyContext" => egl_two, "eglTerminate" => egl_terminate, "eglGetError" => egl_error,
     "eglGetProcAddress" => egl_proc, "eglGetCurrentContext" => egl_current_context,
 }
 
+/// Whether this crate itself answers for the name.
+pub fn provides(name: &str) -> bool { NAMES.contains(&name) || ndk::NAMES.contains(&name) }
+
 /// Address of an Android system symbol, or `None` if it is not supported.
-pub fn resolve(name: &str) -> Option<usize> { own(name).or_else(|| (platform().symbol)(name)) }
+pub fn resolve(name: &str) -> Option<usize> { own(name).or_else(|| ndk::own(name)).or_else(|| (platform().symbol)(name)) }

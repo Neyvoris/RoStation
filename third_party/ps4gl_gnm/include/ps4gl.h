@@ -35,6 +35,10 @@ int ps4glIsProMode( void );
 void ps4glSetSupersampling( int scale );
 int ps4glGetSupersampling( void );			// the scale used by the current frame
 
+// RoStation: a picture outside the screen that takes the place of framebuffer 0. NULL is the screen.
+void *ps4glCreateOffscreen( int w, int h );
+int ps4glDrawTo( void *offscreen );
+
 // Address of a GL function by name, or NULL (the same idea as eglGetProcAddress).
 void *ps4glGetProcAddress( const char *name );
 

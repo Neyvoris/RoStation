@@ -49,6 +49,30 @@ gl! {
     fn glTexImage2D(t: u32, l: i32, i: i32, w: i32, h: i32, b: i32, f: u32, ty: u32, d: *const c_void);
     fn glTexSubImage2D(t: u32, l: i32, x: i32, y: i32, w: i32, h: i32, f: u32, ty: u32, d: *const c_void);
     fn glDrawArrays(m: u32, f: i32, n: i32);
+    fn ps4glCreateOffscreen(w: i32, h: i32) -> *mut c_void;
+    fn ps4glDrawTo(p: *mut c_void) -> i32;
+    fn glGenFramebuffers(n: i32, f: *mut u32);
+    fn glDeleteFramebuffers(n: i32, f: *const u32);
+    fn glBindFramebuffer(t: u32, f: u32);
+    fn glFramebufferTexture2D(t: u32, a: u32, k: u32, x: u32, l: i32);
+    fn glGenRenderbuffers(n: i32, f: *mut u32);
+    fn glDeleteRenderbuffers(n: i32, f: *const u32);
+    fn glBindRenderbuffer(t: u32, r: u32);
+    fn glRenderbufferStorage(t: u32, f: u32, w: i32, h: i32);
+    fn glFramebufferRenderbuffer(t: u32, a: u32, k: u32, r: u32);
+    fn glCheckFramebufferStatus(t: u32) -> u32;
+    fn glDeleteTextures(n: i32, t: *const u32);
+    fn glDeleteBuffers(n: i32, t: *const u32);
+    fn glDeleteProgram(p: u32);
+    fn glScissor(x: i32, y: i32, w: i32, h: i32);
+    fn glColorMask(r: u8, g: u8, b: u8, a: u8);
+    fn glClearStencil(v: i32);
+    fn glStencilFunc(f: u32, r: i32, m: u32);
+    fn glStencilMask(m: u32);
+    fn glStencilOp(f: u32, z: u32, p: u32);
+    fn glReadPixels(x: i32, y: i32, w: i32, h: i32, f: u32, t: u32, p: *mut c_void);
+    fn glCopyTexSubImage2D(t: u32, l: i32, xo: i32, yo: i32, x: i32, y: i32, w: i32, h: i32);
+    fn glCompressedTexSubImage2D(t: u32, l: i32, x: i32, y: i32, w: i32, h: i32, f: u32, n: i32, d: *const c_void);
 }
 
 const ARRAY: u32 = 0x8892;
@@ -283,4 +307,124 @@ impl Scene {
         glUniform1i(glGetUniformLocation(self.hud, c"u_tex".as_ptr()), 0);
         glDrawArrays(4, 0, 6);
     }
+}
+
+/// Draws small pictures that need the newer functions and reads them back. Every step is logged
+/// first: if the graphics chip stops, the log names the step.
+/// # Safety
+/// Same thread as `Scene::new`.
+pub unsafe fn check() -> Result<usize, String> {
+    use crate::orbis::log;
+    const FB: u32 = 0x8D40;
+    const N: i32 = 64;
+    const VS: &core::ffi::CStr = c"#version 300 es\nin vec2 a_pos;\nvoid main() { gl_Position = vec4(a_pos, 0.0, 1.0); }\n";
+    const FS: &core::ffi::CStr = c"#version 300 es\nprecision highp float;\nuniform vec4 u_color;\nout vec4 o;\nvoid main() { o = u_color; }\n";
+    let program = program_from_text(VS, FS)?;
+    let vb = buffer(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+    let (mut fb, mut rb) = (0, 0);
+    let tex = [texture(N as usize, |_, _| 0), texture(N as usize, |_, _| 0)];
+    glGenFramebuffers(1, &mut fb);
+    glGenRenderbuffers(1, &mut rb);
+    glBindRenderbuffer(0x8D41, rb);
+    glRenderbufferStorage(0x8D41, 0x88F0, N, N);
+    glBindFramebuffer(FB, fb);
+    glFramebufferTexture2D(FB, 0x8CE0, TEX2D, tex[0], 0);
+    glFramebufferRenderbuffer(FB, 0x821A, 0x8D41, rb);
+    for c in [0x0B71, 0x0BE2, 0x0B44, 0x0C11, 0x0B90] { glDisable(c) }
+    glColorMask(1, 1, 1, 1);
+    glViewport(0, 0, N, N);
+    let color = glGetUniformLocation(program, c"u_color".as_ptr());
+    // Fills a rectangle through the shader, so depth and stencil tests apply.
+    let fill = |x, y, w, h, c: [f32; 4]| {
+        glUseProgram(program);
+        glBindBuffer(ARRAY, vb);
+        attribs(program, 8, &[(c"a_pos", 2, 0)]);
+        glUniform4f(color, c[0], c[1], c[2], c[3]);
+        glEnable(0x0C11);
+        glScissor(x, y, w, h);
+        glDrawArrays(4, 0, 3);
+        glDisable(0x0C11);
+    };
+    let read = |x, y| { let mut p = [0u8; 4]; glReadPixels(x, y, 1, 1, RGBA, 0x1401, p.as_mut_ptr().cast()); p };
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let (r, g, b, black) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [0, 0, 0, 255]);
+    let mut n = 0;
+    let result = (|| {
+        macro_rules! want { ($name:literal, $got:expr, $right:expr) => {
+            let (got, right) = ($got, $right);
+            if got != right { return Err(alloc::format!("{}: {got:?} instead of {right:?}, OpenGL error {:#x}", $name, glGetError())) }
+            n += 1;
+        } }
+        glGetError();
+        log("graphics step: clear");
+        glClearColor(0.0, 0.0, 0.0, 1.0);
+        glClearStencil(0);
+        glStencilMask(0xff);
+        glClear(0x4500);
+        want!("clear", (glCheckFramebufferStatus(FB), read(5, 5)), (0x8CD5, black));
+        log("graphics step: stencil write");
+        glEnable(0x0B90);
+        glColorMask(0, 0, 0, 0);
+        glStencilFunc(0x0207, 5, 0xff);
+        glStencilOp(0x1E00, 0x1E00, 0x1E01);
+        fill(0, 0, N / 2, N, RED);
+        glStencilOp(0x1E00, 0x1E00, 0x1E02); // one more in the lower half
+        fill(0, 0, N, N / 2, RED);
+        glColorMask(1, 1, 1, 1);
+        glStencilOp(0x1E00, 0x1E00, 0x1E00);
+        log("graphics step: stencil test");
+        glStencilFunc(0x0202, 5, 0xff);
+        fill(0, 0, N, N, RED);
+        want!("stencil is 5", [read(5, 60), read(60, 60), read(5, 5), read(60, 5)], [r, black, black, black]);
+        glStencilFunc(0x0202, 6, 0xff);
+        fill(0, 0, N, N, GREEN);
+        want!("stencil is 6", [read(5, 60), read(60, 60), read(5, 5), read(60, 5)], [r, black, g, black]);
+        glStencilFunc(0x0202, 1, 0x3);
+        fill(0, 0, N, N, BLUE);
+        want!("stencil with a mask", [read(5, 60), read(60, 60), read(5, 5), read(60, 5)], [b, black, g, b]);
+        log("graphics step: stencil clear");
+        glClearStencil(9);
+        glClear(0x400);
+        glStencilFunc(0x0202, 9, 0xff);
+        fill(0, 0, N, N, RED);
+        want!("stencil after a clear", [read(5, 60), read(60, 5)], [r, r]);
+        glDisable(0x0B90);
+
+        log("graphics step: copy to a texture");
+        fill(0, 0, 16, 16, GREEN);
+        glBindTexture(TEX2D, tex[1]);
+        glCopyTexSubImage2D(TEX2D, 0, 32, 8, 8, 8, 16, 16); // green up to 16, red after it
+        glFramebufferTexture2D(FB, 0x8CE0, TEX2D, tex[1], 0);
+        want!("glCopyTexSubImage2D", [read(33, 9), read(39, 15), read(41, 9), read(47, 23), read(31, 9), read(48, 9)], [g, g, r, r, [0; 4], [0; 4]]);
+        log("graphics step: compressed texture");
+        let block = [0x00u8, 0xF8, 0, 0, 0, 0, 0, 0]; // DXT1, all pixels red
+        glCompressedTexSubImage2D(TEX2D, 0, 8, 40, 4, 4, 0x83F1, 8, block.as_ptr().cast());
+        want!("glCompressedTexSubImage2D", [read(8, 40), read(11, 43), read(12, 40), read(8, 44)], [r, r, [0; 4], [0; 4]]);
+
+        log("graphics step: offscreen surface");
+        glBindFramebuffer(FB, 0);
+        // One picture for all runs: nothing removes it.
+        static PICTURE: core::sync::atomic::AtomicPtr<c_void> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+        if PICTURE.load(core::sync::atomic::Ordering::Relaxed).is_null() { PICTURE.store(ps4glCreateOffscreen(N, N), core::sync::atomic::Ordering::Relaxed) }
+        let p = PICTURE.load(core::sync::atomic::Ordering::Relaxed);
+        want!("offscreen surface", !p.is_null() && ps4glDrawTo(p) == 1, true);
+        glClearColor(0.0, 0.0, 1.0, 1.0);
+        glClear(0x4100);
+        fill(0, 0, 8, 8, GREEN);
+        want!("drawing offscreen", [read(4, 4), read(20, 20)], [g, b]);
+        want!("OpenGL errors", glGetError(), 0);
+        Ok(())
+    })();
+    ps4glDrawTo(core::ptr::null_mut());
+    glBindFramebuffer(FB, 0);
+    glDisable(0x0B90);
+    glColorMask(1, 1, 1, 1);
+    glDeleteFramebuffers(1, &fb);
+    glDeleteRenderbuffers(1, &rb);
+    glDeleteTextures(2, tex.as_ptr());
+    glDeleteBuffers(1, &vb);
+    glDeleteProgram(program);
+    result.map(|_| n)
 }

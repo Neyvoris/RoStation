@@ -141,7 +141,31 @@ static void GpuFree( void *ptr, size_t bytes )
 
 static int s_frameNo;									// номер кадра (растёт на каждом показе)
 // Видеокарта могла ещё не выполнить команды текущего кадра — освободим после показа.
-static void GpuFreeLater( void *p, size_t bytes ) { if ( p ) s_pendingFree.push_back( { p, bytes, s_frameNo } ); }
+// RoStation: трафарет (stencil) лежит отдельно от глубины, 1 байт на пиксель, плитки те же.
+// Память выделяется при первом использовании, ключ — адрес буфера глубины.
+static std::map<void *, std::pair<void *, size_t>> s_stencils;
+static void GpuFreeLater( void *p, size_t bytes )
+{
+	if ( !p ) return;
+	s_pendingFree.push_back( { p, bytes, s_frameNo } );
+	auto it = s_stencils.find( p );
+	if ( it == s_stencils.end() ) return;
+	s_pendingFree.push_back( { it->second.first, it->second.second, s_frameNo } );
+	s_stencils.erase( it );
+}
+static void *StencilOf( void *depth, size_t bytes, bool make )
+{
+	auto it = s_stencils.find( depth );
+	if ( it != s_stencils.end() ) return it->second.first;
+	if ( !make || !depth ) return NULL;
+	void *m = GpuAlloc( bytes, 0x10000 );
+	if ( !m ) return NULL;
+	memset( m, 0, bytes );
+	s_stencils[depth] = { m, bytes };
+	return m;
+}
+static uint32_t s_stFunc = 0x0207, s_stRead = 0xFF, s_stWrite = 0xFF, s_stOps[3] = { 0x1E00, 0x1E00, 0x1E00 };
+static int s_stRef, s_clearStencil;
 
 static void *PoolAlloc( size_t bytes, size_t align ) { return GpuAlloc( bytes, align ); }
 
@@ -973,8 +997,17 @@ struct Target
 	int scale = 1;					// во сколько раз цель больше координат программы (суперсэмплинг FBO 0)
 };
 
+// RoStation: поверхность EGL вне экрана (eglCreatePbufferSurface) заменяет собой FBO 0
+static Texture *s_pbuffer, s_pbufferDepth;
 static bool GetTarget( GLuint fboId, Target &t )
 {
+	if ( fboId == 0 && s_pbuffer && s_pbuffer->mem && s_pbufferDepth.mem )
+	{
+		const Texture *c = s_pbuffer;
+		t.color = c->mem; t.pitch = c->pitch; t.w = c->w; t.h = c->h; t.rows = c->rows;
+		t.depth = s_pbufferDepth.mem; t.dpitch = s_pbufferDepth.pitch; t.drows = s_pbufferDepth.rows;
+		return true;
+	}
 	if ( fboId == 0 )
 	{
 		const bool ss = s_ssScale > 1;
@@ -1024,6 +1057,15 @@ static uint32_t BlendFactor( GLenum f )
 	return 1;
 }
 static uint32_t BlendFunc( GLenum e ) { return e == 0x800A ? 1 : e == 0x800B ? 4 : e == 0x8007 ? 2 : e == 0x8008 ? 3 : 0; }
+static uint32_t StencilOp( GLenum e )
+{
+	switch ( e )
+	{
+	case 0: return 1; case 0x1E01: return 3; case 0x1E02: return 5; case 0x1E03: return 6;	// ZERO, REPLACE, INCR, DECR
+	case 0x150A: return 7; case 0x8507: return 8; case 0x8508: return 9;					// INVERT, INCR_WRAP, DECR_WRAP
+	}
+	return 0;																				// KEEP
+}
 static uint32_t CompareFunc( GLenum f ) { return f >= 0x0200 && f <= 0x0207 ? f - 0x0200 : 1; }
 
 // RoStation: вынесено из EmitTargetState, чтобы glClear тоже соблюдал GL_SCISSOR_TEST
@@ -1066,13 +1108,17 @@ static void EmitTargetState( const Target &t, bool useGlState )
 	SetRegs( 0x69, 0xA000, 0xA105, bc, 4 );						// CB_BLEND_RED..ALPHA
 	// глубина: Z_32_FLOAT, плитки Depth1DThin (индекс 5)
 	bool depthOn = useGlState && t.depth && s_enabled[CapSlot( GL_DEPTH_TEST )];
+	const size_t stBytes = (size_t)t.dpitch * t.drows;
+	bool stencilOn = useGlState && t.depth && s_enabled[CapSlot( GL_STENCIL_TEST )];
+	void *st = t.depth ? StencilOf( t.depth, stBytes, stencilOn ) : NULL;
+	if ( !st ) stencilOn = false;
 	if ( t.depth )
 	{
-		uint64_t da = (uint64_t)(uintptr_t)t.depth;
+		uint64_t da = (uint64_t)(uintptr_t)t.depth, sa = st ? (uint64_t)(uintptr_t)st : da;
 		Ctx( 0xA00F, 2u << 4 );									// DB_DEPTH_INFO: 1D_TILED_THIN1
 		Ctx( 0xA010, 3u | ( 5u << 20 ) );						// DB_Z_INFO
-		Ctx( 0xA011, 0 );										// DB_STENCIL_INFO
-		const uint32_t db[4] = { (uint32_t)( da >> 8 ), (uint32_t)( da >> 8 ), (uint32_t)( da >> 8 ), (uint32_t)( da >> 8 ) };
+		Ctx( 0xA011, st ? ( 1u | ( 5u << 20 ) | ( 1u << 29 ) ) : 0 );	// DB_STENCIL_INFO: STENCIL_8, без HTILE
+		const uint32_t db[4] = { (uint32_t)( da >> 8 ), (uint32_t)( sa >> 8 ), (uint32_t)( da >> 8 ), (uint32_t)( sa >> 8 ) };	// Z_READ, STENCIL_READ, Z_WRITE, STENCIL_WRITE
 		SetRegs( 0x69, 0xA000, 0xA012, db, 4 );
 		Ctx( 0xA016, (uint32_t)( t.dpitch / 8 - 1 ) | ( (uint32_t)( t.drows / 8 - 1 ) << 11 ) );
 		Ctx( 0xA017, (uint32_t)( (size_t)t.dpitch * t.drows / 64 - 1 ) );
@@ -1083,7 +1129,16 @@ static void EmitTargetState( const Target &t, bool useGlState )
 	}
 	Ctx( 0xA002, 0 ); Ctx( 0xA005, 0 );
 	Ctx( 0xA003, 2u | ( 2u << 2 ) | ( 2u << 4 ) );				// DB_RENDER_OVERRIDE: HiZ/HiS выкл
-	Ctx( 0xA200, depthOn ? ( ( 1u << 1 ) | ( s_depthMask ? ( 1u << 2 ) : 0 ) | ( CompareFunc( s_depthFunc ) << 4 ) ) : 0 );
+	Ctx( 0xA200, ( depthOn ? ( ( 1u << 1 ) | ( s_depthMask ? ( 1u << 2 ) : 0 ) | ( CompareFunc( s_depthFunc ) << 4 ) ) : 0 ) |
+	             ( stencilOn ? ( 1u | ( CompareFunc( s_stFunc ) << 8 ) ) : 0 ) );	// DB_DEPTH_CONTROL
+	if ( stencilOn )
+	{
+		Ctx( 0xA10B, StencilOp( s_stOps[0] ) | ( StencilOp( s_stOps[2] ) << 4 ) | ( StencilOp( s_stOps[1] ) << 8 ) );	// DB_STENCIL_CONTROL: FAIL, ZPASS, ZFAIL
+		const int ref = s_stRef < 0 ? 0 : s_stRef > 255 ? 255 : s_stRef;
+		const uint32_t m = (uint32_t)ref | ( ( s_stRead & 0xFF ) << 8 ) | ( ( s_stWrite & 0xFF ) << 16 ) | ( 1u << 24 );
+		const uint32_t rm[2] = { m, m };
+		SetRegs( 0x69, 0xA000, 0xA10C, rm, 2 );					// DB_STENCILREFMASK, _BF
+	}
 	Ctx( 0xA000, 0 );
 	// окно: GL — снизу вверх. В целях рендера строка 0 = низ (как у GL текстур), на экране — верх
 	int vx = useGlState ? s_viewport[0] * t.scale : 0, vy = useGlState ? s_viewport[1] * t.scale : 0;
@@ -1486,15 +1541,17 @@ static void DoClear( GLbitfield mask )
 	Target t;
 	if ( !GetTarget( s_drawFbo, t ) || !CmdRoom( 4096 ) ) return;
 	bool doColor = ( mask & GL_COLOR_BUFFER_BIT ) != 0, doDepth = ( mask & GL_DEPTH_BUFFER_BIT ) && t.depth;
+	bool doStencil = ( mask & 0x400 ) && t.depth && ( s_stWrite & 0xFF );
+	if ( doStencil && !StencilOf( t.depth, (size_t)t.dpitch * t.drows, true ) ) { GlError( GL_OUT_OF_MEMORY ); doStencil = false; }
 	// буфер глубины другого размера, чем цель: прямоугольник накроет его не целиком — заливаем DMA
 	if ( doDepth && !s_enabled[CapSlot( GL_SCISSOR_TEST )] && ( t.dpitch > t.pitch + 64 || t.drows > t.rows + 64 || t.dpitch < t.w || t.drows < t.h ) )
 	{
 		FlushCaches();
 		DmaFill( t.depth, F2U( s_clearDepth ), (size_t)t.dpitch * t.drows * 4 );
 		doDepth = false;
-		if ( !doColor ) return;
+		if ( !doColor && !doStencil ) return;
 	}
-	if ( !doColor && !doDepth ) return;
+	if ( !doColor && !doDepth && !doStencil ) return;
 	// Тень регистров здесь надо забыть: с ней очистка ложилась только в часть цели
 	memset( s_ctxValid, 0, sizeof( s_ctxValid ) );
 	EmitTargetState( t, false );
@@ -1502,7 +1559,14 @@ static void DoClear( GLbitfield mask )
 	uint32_t cm = doColor ? ( ( s_colorMask[0] ? 1 : 0 ) | ( s_colorMask[1] ? 2 : 0 ) | ( s_colorMask[2] ? 4 : 0 ) | ( s_colorMask[3] ? 8 : 0 ) ) : 0;
 	Ctx( 0xA08E, cm );												// CB_TARGET_MASK
 	Ctx( 0xA1E0, 0 );												// без смешивания
-	Ctx( 0xA200, doDepth ? ( ( 1u << 1 ) | ( 1u << 2 ) | ( 7u << 4 ) ) : 0 );	// глубина: запись, ALWAYS
+	Ctx( 0xA200, ( doDepth ? ( ( 1u << 1 ) | ( 1u << 2 ) | ( 7u << 4 ) ) : 0 ) | ( doStencil ? ( 1u | ( 7u << 8 ) ) : 0 ) );	// запись, ALWAYS
+	if ( doStencil )
+	{
+		Ctx( 0xA10B, 3u | ( 3u << 4 ) | ( 3u << 8 ) );				// REPLACE
+		const uint32_t m = ( (uint32_t)s_clearStencil & 0xFF ) | ( 0xFFu << 8 ) | ( ( s_stWrite & 0xFF ) << 16 ) | ( 1u << 24 );
+		const uint32_t rm[2] = { m, m };
+		SetRegs( 0x69, 0xA000, 0xA10C, rm, 2 );
+	}
 	// z_окна = z * (f-n)/2 + (f+n)/2 = clearDepth
 	float zr = s_depthFar - s_depthNear;
 	float zn = zr != 0.0f ? ( 2.0f * s_clearDepth - ( s_depthFar + s_depthNear ) ) / zr : 1.0f;
@@ -1680,7 +1744,7 @@ void glClear( GLbitfield mask )
 }
 void glClearColor( GLfloat r, GLfloat g, GLfloat b, GLfloat a ) { s_clearColor[0] = r; s_clearColor[1] = g; s_clearColor[2] = b; s_clearColor[3] = a; }
 void glClearDepthf( GLfloat d ) { s_clearDepth = d; }
-void glClearStencil( GLint ) {}
+void glClearStencil( GLint v ) { s_clearStencil = v; }
 GLenum glClientWaitSync( GLsync, GLbitfield, GLuint64 ) { return GL_ALREADY_SIGNALED_; }
 void glColorMask( GLboolean r, GLboolean g, GLboolean b, GLboolean a ) { s_colorMask[0] = r; s_colorMask[1] = g; s_colorMask[2] = b; s_colorMask[3] = a; }
 // RoStation: GLSL ES 3.00 -> код видеокарты на самой консоли (native/glsl_compiler.cpp)
@@ -1786,8 +1850,9 @@ static int CompressedKind( GLenum ifmt )
 	{
 	case 0x83F0: case 0x83F1: case 0x8C4C: case 0x8C4D: return 1;		// DXT1
 	case 0x83F2: case 0x8C4E: return 2;									// DXT3
+	case 0x83F3: case 0x8C4F: return 3;									// DXT5
 	}
-	return 3;															// DXT5
+	return 0;															// RoStation: ETC и ASTC не распаковываются
 }
 // распаковать прямоугольник блоков в текстуру RGBA8 (x0, y0 — в пикселях, кратны 4)
 static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, const uint8_t *src, size_t size, int level = 0 )
@@ -1820,6 +1885,7 @@ static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, cons
 void glCompressedTexImage2D( GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint, GLsizei size, const void *data )
 {
 		Texture *t = BoundTex( target );
+	if ( !CompressedKind( ifmt ) ) { GlError( GL_INVALID_ENUM ); return; }
 	if ( t && level > 0 )
 	{
 		if ( t->mem && level < t->levels && w == t->mipW[level] && h == t->mipH[level] && t->bpe == 4 )
@@ -1835,6 +1901,56 @@ void glCompressedTexImage2D( GLenum target, GLint level, GLenum ifmt, GLsizei w,
 	const uint8_t *src = UnpackSource( data );
 	if ( !src ) return;
 	DecodeInto( t, CompressedKind( ifmt ), 0, 0, w, h, src, (size_t)size );
+}
+// RoStation
+void glCompressedTexSubImage2D( GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum ifmt, GLsizei size, const void *data )
+{
+	const int kind = CompressedKind( ifmt );
+	if ( !kind ) { GlError( GL_INVALID_ENUM ); return; }
+	Texture *t = BoundTex( target );
+	if ( !t || !t->mem || t->bpe != 4 || t->block != 1 || t->depth ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( level < 0 || x < 0 || y < 0 || w < 0 || h < 0 || size != ( w + 3 ) / 4 * ( ( h + 3 ) / 4 ) * ( kind == 1 ? 8 : 16 ) ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( level >= t->levels ) return;								// таких мелких уровней здесь нет
+	const int lw = t->mipW[level], lh = t->mipH[level];
+	if ( x + w > lw || y + h > lh ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( ( x | y ) & 3 || ( w & 3 && x + w != lw ) || ( h & 3 && y + h != lh ) ) { GlError( GL_INVALID_OPERATION ); return; }
+	const uint8_t *src = UnpackSource( data );
+	if ( !src ) return;
+	DecodeInto( t, kind, x, y, w, h, src, (size_t)size, level );
+	if ( level > 0 && !x && !y && w == lw && h == lh ) t->filled |= 1u << level;
+}
+// через память процессора: верно, но с ожиданием видеокарты
+void glReadPixels( GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, void *px );
+void glCopyTexSubImage2D( GLenum target, GLint level, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h )
+{
+	Texture *t = BoundTex( target );
+	if ( !t || !t->mem || t->block != 1 || t->depth ) { GlError( GL_INVALID_OPERATION ); return; }
+	if ( level < 0 || xo < 0 || yo < 0 || w < 0 || h < 0 ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( level >= t->levels ) return;
+	if ( xo + w > t->mipW[level] || yo + h > t->mipH[level] ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( !w || !h ) return;
+	Target rt;
+	if ( !GetTarget( s_readFbo, rt ) ) { GlError( GL_INVALID_FRAMEBUFFER_OPERATION ); return; }
+	// пиксели за краем цели не определены: не трогаем их
+	const int aw = rt.w / rt.scale, ah = rt.h / rt.scale;
+	if ( x < 0 ) { xo -= x; w += x; x = 0; }
+	if ( y < 0 ) { yo -= y; h += y; y = 0; }
+	if ( x + w > aw ) w = aw - x;
+	if ( y + h > ah ) h = ah - y;
+	if ( w <= 0 || h <= 0 ) return;
+	std::vector<uint8_t> px( (size_t)w * h * 4 );
+	const GLenum before = s_glError;
+	const GLuint pack = s_boundBuffer[2], unpack = s_boundBuffer[3];
+	const int pa = s_packAlign, ua = (int)s_unpackAlign;
+	s_glError = 0; s_boundBuffer[2] = s_boundBuffer[3] = 0; s_packAlign = 4; s_unpackAlign = 4;
+	glReadPixels( x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data() );
+	if ( !s_glError )
+	{
+		TexUpload( t, xo, yo, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data(), level );
+		if ( level > 0 && !xo && !yo && w == t->mipW[level] && h == t->mipH[level] ) t->filled |= 1u << level;
+	}
+	s_boundBuffer[2] = pack; s_boundBuffer[3] = unpack; s_packAlign = pa; s_unpackAlign = ua;
+	if ( before ) s_glError = before;
 }
 void glCompressedTexImage3D( GLenum, GLint, GLenum, GLsizei, GLsizei, GLsizei, GLint, GLsizei, const void * ) { }
 void glCopyBufferSubData( GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr size )
@@ -2233,10 +2349,10 @@ void glShaderSource( GLuint id, GLsizei n, const GLchar *const *text, const GLin
 	to.clear();
 	for ( GLsizei i = 0; i < n; i++ ) if ( len && len[i] >= 0 ) to.append( text[i], len[i] ); else to.append( text[i] );
 }
-void glStencilFunc( GLenum, GLint, GLuint ) {}
+void glStencilFunc( GLenum f, GLint ref, GLuint mask ) { if ( f < 0x0200 || f > 0x0207 ) { GlError( GL_INVALID_ENUM ); return; } s_stFunc = f; s_stRef = ref; s_stRead = mask; }
 void glStencilFuncSeparate( GLenum, GLenum, GLint, GLuint ) {}
-void glStencilMask( GLuint ) {}
-void glStencilOp( GLenum, GLenum, GLenum ) {}
+void glStencilMask( GLuint m ) { s_stWrite = m; }
+void glStencilOp( GLenum fail, GLenum zfail, GLenum pass ) { s_stOps[0] = fail; s_stOps[1] = zfail; s_stOps[2] = pass; }
 void glStencilOpSeparate( GLenum, GLenum, GLenum, GLenum ) {}
 void glTexImage2D( GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint, GLenum fmt, GLenum type, const void *px )
 {
@@ -2401,6 +2517,23 @@ static const GlEntry s_glTable[] =
 #undef PS4GL_FN
 	{ NULL, NULL }
 };
+
+// RoStation: поверхность вне экрана. Удалять их пока некому: Android-программы делают одну.
+void *ps4glCreateOffscreen( int w, int h )
+{
+	Texture *t = new Texture();
+	if ( TexAlloc( t, w, h ) ) return t;
+	delete t;
+	return NULL;
+}
+int ps4glDrawTo( void *offscreen )
+{
+	s_fbChanged = true;
+	s_pbuffer = (Texture *)offscreen;
+	if ( !s_pbuffer ) return 1;
+	TexChooseFormat( &s_pbufferDepth, 0x88F0, 0x84F9, 0x84FA );
+	return TexAlloc( &s_pbufferDepth, s_pbuffer->w, s_pbuffer->h ) ? 1 : 0;
+}
 
 void *ps4glGetProcAddress( const char *name )
 {

@@ -50,3 +50,15 @@
 - 0.7.1 starts. 0.6.0 and 0.7.0 did not, because `eboot.bin` had the rights `rw-rw-rw-`: the copy made by 0.5.0 had no right to run, and an FTP upload keeps the rights of the file it replaces. After `SITE CHMOD 777` the next start worked.
 - CIRCLE: C 28, threads 13, memory 14 and files 21 checks passed. Then the program stopped, twice at the same place: after "waiting with poll", inside the network checks. `poll` itself works on the console. The cause is not known yet.
 - 0.7.2 logs every network step and the first use of each system function, runs these checks last and on their own thread, and also sets SO_NBIO on sockets that must not wait. In the emulator all 19 network checks pass. Not run on the console yet.
+
+## 0.7.2 on the PS4 Pro, 2026-12-31
+
+- CIRCLE passes to the end: 19 network checks, www.roblox.com found in 83 ms by the console's DNS, the client library loads, 60 FPS afterwards. TRIANGLE and SQUARE work too.
+- The stop in 0.7.1 was most likely `accept` on a socket that ignored O_NONBLOCK: SO_NBIO is the change that removed it. This was not tested separately.
+
+## 0.8.0 in the emulator, 2026-12-31
+
+- 0 of 594 functions missing. 8 new checks for the Android libraries pass.
+- The first code of the unmodified Roblox library runs: all 2409 constructors, 364 ms. `JNI_OnLoad` is not called.
+- Not run anywhere yet: the new OpenGL functions (stencil, texture copies, DXT parts, offscreen surface). shadPS4 cannot run PS4GL's shaders, so CIRCLE checks them on the console by reading pixels back.
+- Not seen working yet: the crash report of `start.rs`, because nothing crashed.

@@ -321,15 +321,15 @@ impl<'a> Image<'a> {
 pub struct Library { pub base: *mut u8, pub span: usize, pub relocations: usize, exports: Vec<(String, usize)>, init: usize, init_array: usize, init_count: usize }
 
 impl Library {
+    /// Addresses of the library's own constructors, in the order they must run.
+    pub fn constructors(&self) -> Vec<usize> {
+        let first = (self.init != 0).then_some(self.base as usize + self.init);
+        let rest = (0..self.init_count).map(|i| unsafe { (self.base.add(self.init_array) as *const usize).add(i).read() });
+        first.into_iter().chain(rest.filter(|f| *f != 0 && *f != usize::MAX)).collect()
+    }
     /// # Safety
     /// Runs the library's own constructors.
-    pub unsafe fn init(&self) {
-        if self.init != 0 { core::mem::transmute::<*mut u8, extern "C" fn()>(self.base.add(self.init))(); }
-        for i in 0..self.init_count {
-            let f = (self.base.add(self.init_array) as *const usize).add(i).read();
-            if f != 0 && f != usize::MAX { core::mem::transmute::<usize, extern "C" fn()>(f)(); }
-        }
-    }
+    pub unsafe fn init(&self) { for f in self.constructors() { core::mem::transmute::<usize, extern "C" fn()>(f)() } }
     pub fn symbol(&self, name: &str) -> Option<*mut u8> {
         self.exports.iter().find(|(n, _)| n == name).map(|(_, v)| unsafe { self.base.add(*v) })
     }

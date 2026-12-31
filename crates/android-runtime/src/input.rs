@@ -1,5 +1,5 @@
 //! DualShock 4 state -> Android gamepad events, and the NDK input queue that delivers them.
-use core::{cell::UnsafeCell, ffi::c_void, hint::spin_loop, ptr, sync::atomic::{AtomicBool, AtomicI32, Ordering::*}};
+use core::{cell::UnsafeCell, ffi::c_void, hint::spin_loop, sync::atomic::{AtomicBool, AtomicI32, Ordering::*}};
 
 const CAP: usize = 64;
 const SOURCE_GAMEPAD: i32 = 0x401;
@@ -75,27 +75,12 @@ impl Queue {
         // One slot stays free: the app may still be reading the event it popped last.
         self.with(|r| if r.tail - r.head >= CAP - 1 { false } else { r.ev[r.tail % CAP] = e; r.tail += 1; true })
     }
+    /// The number the app gave the queue, when an event waits.
+    pub(crate) fn waiting(&self) -> Option<i32> { let i = self.ident.load(Acquire); (i >= 0 && self.has()).then_some(i) }
     fn has(&self) -> bool { self.with(|r| r.head != r.tail) }
 }
 
-pub(crate) extern "C" fn looper_prepare(_opts: i32) -> *mut c_void { QUEUE.handle() }
-pub(crate) extern "C" fn looper_for_thread() -> *mut c_void { QUEUE.handle() }
-pub(crate) unsafe extern "C" fn looper_poll(timeout_ms: i32, fd: *mut i32, events: *mut i32, data: *mut *mut c_void) -> i32 {
-    let mut left = timeout_ms as i64 * 1000;
-    loop {
-        let ident = QUEUE.ident.load(Acquire);
-        if ident >= 0 && QUEUE.has() {
-            if !fd.is_null() { *fd = -1 }
-            if !events.is_null() { *events = 1 }
-            if !data.is_null() { *data = ptr::null_mut() }
-            return ident;
-        }
-        if timeout_ms >= 0 && left <= 0 { return -3 } // ALOOPER_POLL_TIMEOUT
-        crate::sleep_us(500);
-        left -= 500;
-    }
-}
-pub(crate) extern "C" fn queue_attach(_q: *mut c_void, _l: *mut c_void, ident: i32, _cb: *mut c_void, _d: *mut c_void) { QUEUE.ident.store(ident, Release) }
+pub(crate) extern "C" fn queue_attach(_q: *mut c_void, l: *mut c_void, ident: i32, _cb: *mut c_void, _d: *mut c_void) { crate::ndk::INPUT.store(l.cast(), Release); QUEUE.ident.store(ident, Release) }
 pub(crate) extern "C" fn queue_detach(_q: *mut c_void) { QUEUE.ident.store(-1, Release) }
 pub(crate) extern "C" fn queue_has(_q: *mut c_void) -> i32 { QUEUE.has() as i32 }
 pub(crate) unsafe extern "C" fn queue_get(_q: *mut c_void, out: *mut *const Event) -> i32 {

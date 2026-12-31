@@ -13,7 +13,7 @@ fn main() -> Result<(), String> {
     match cmd.as_str() {
         "report" => {
             let (abis, libs) = report::open(data, file)?;
-            print!("{}", report::render(&abis, &libs, &|n| android_runtime::NAMES.contains(&n) || CONSOLE.contains(&n)));
+            print!("{}", report::render(&abis, &libs, &|n| android_runtime::provides(n) || CONSOLE.contains(&n)));
             Ok(())
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

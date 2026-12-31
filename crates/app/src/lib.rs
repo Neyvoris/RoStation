@@ -12,6 +12,7 @@ mod late;
 mod memory;
 mod net;
 mod orbis;
+mod start;
 mod system;
 mod text;
 mod threads;
@@ -110,13 +111,13 @@ extern "C" {
 }
 
 /// System functions outside the Android runtime crate: the C library and OpenGL. OpenGL names are
-/// listed one by one, because PS4GL also has entries that do nothing. Missing from the Roblox
-/// list: stencil, `glCopyTexSubImage2D`, `glCompressedTexSubImage2D`.
+/// listed one by one, because PS4GL also has entries that do nothing.
 fn symbol(name: &str) -> Option<usize> {
     const GL: &[&str] = &[
         "glActiveTexture", "glAttachShader", "glBindAttribLocation", "glBindBuffer", "glBindFramebuffer", "glBindRenderbuffer",
         "glBindTexture", "glBlendFunc", "glBlendFuncSeparate", "glBufferData", "glBufferSubData", "glCheckFramebufferStatus",
-        "glClear", "glClearColor", "glClearDepthf", "glColorMask", "glCompileShader", "glCompressedTexImage2D",
+        "glClear", "glClearColor", "glClearDepthf", "glClearStencil", "glColorMask", "glCompileShader", "glCompressedTexImage2D",
+        "glCompressedTexSubImage2D", "glCopyTexSubImage2D", "glStencilFunc", "glStencilMask", "glStencilOp",
         "glCreateProgram", "glCreateShader", "glCullFace", "glDeleteBuffers", "glDeleteFramebuffers", "glDeleteProgram",
         "glDeleteRenderbuffers", "glDeleteShader", "glDeleteTextures", "glDepthFunc", "glDepthMask", "glDisable",
         "glDisableVertexAttribArray", "glDrawArrays", "glDrawElements", "glEnable", "glEnableVertexAttribArray", "glFramebufferRenderbuffer",
@@ -156,6 +157,8 @@ fn client_test() -> Result<String, String> {
     log(&format!("memory: {tests} checks passed"));
     let tests = files::selftest().map_err(|n| format!("file check failed: {n}"))?;
     log(&format!("files: {tests} checks passed"));
+    let tests = android_runtime::ndk::selftest().map_err(|n| format!("Android library check failed: {n}"))?;
+    log(&format!("Android libraries: {tests} checks passed"));
     let tests = text::selftest().map_err(|n| format!("text check failed: {n}"))? + system::selftest().map_err(|n| format!("system check failed: {n}"))?;
     log(&format!("text and system: {tests} checks passed"));
     log("client library: reading");
@@ -165,7 +168,7 @@ fn client_test() -> Result<String, String> {
         let img = Image::parse(unsafe { core::slice::from_raw_parts(file, n) }).map_err(|e| format!("{e:?}"))?;
         let imports = img.imports().map_err(|e| format!("{e:?}"))?;
         let missing = RefCell::new(Vec::<String>::new());
-        for s in &imports { if !s.weak && !android_runtime::NAMES.contains(&s.name.as_str()) && symbol(&s.name).is_none() { missing.borrow_mut().push(s.name.clone()) } }
+        for s in &imports { if !s.weak && !android_runtime::provides(&s.name) && symbol(&s.name).is_none() { missing.borrow_mut().push(s.name.clone()) } }
         log(&format!("client library: {} MiB, {} imports, {} not provided yet", n >> 20, imports.len(), missing.borrow().len()));
         log("client library: mapping (if this is the last line, it did not fit)");
         let lib = unsafe { img.load(&mut orbis::Mem, &|n| android_runtime::resolve(n).or(Some(absent as *const () as usize))) }.map_err(|e| format!("{e:?}"))?;
@@ -289,6 +292,7 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
     extern "C" fn scissor(x: i32, _: i32, _: i32, _: i32) { X.store(x, SeqCst) }
     android_runtime::install(Platform {
         log, sleep_us: orbis::sleep_us, width: 1920, height: 1080,
+        offscreen: |_, _| 0, draw_to: |_| {},
         swap: || { FRAMES.fetch_add(1, SeqCst); orbis::sleep_us(5000) },
         symbol: |n| match n {
             "glClearColor" => Some(color as *const () as usize),
@@ -314,6 +318,9 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
     }
     big_stack(compile, core::ptr::null_mut());
     log(&format!("selftest: client library {:?}", client_test()));
+    start::begin();
+    for _ in 0..100 { orbis::sleep_us(200_000); if start::over() { break } }
+    log(&format!("selftest: Roblox code: {}", start::status()));
     log(&format!("selftest: exec memory {:?}", exec_test(0x4000)));
     match start_guest() {
         Ok(mut a) => {
@@ -346,6 +353,8 @@ pub extern "C" fn main() -> i32 {
     info.push(format!("update: {}", update::start_newest(l1)));
     log(info.last().unwrap());
 
+    start::report_last();
+
     #[cfg(feature = "no-gpu-selftest")]
     if true { selftest(&pad) }
 
@@ -360,7 +369,8 @@ pub extern "C" fn main() -> i32 {
     };
     log("GPU scene ready");
     android_runtime::install(Platform {
-        log, sleep_us: orbis::sleep_us, swap: || unsafe { gl::ps4glSwapBuffers() }, symbol, width: 1920, height: 1080,
+        log, sleep_us: orbis::sleep_us, swap: || unsafe { gl::ps4glSwapBuffers() }, symbol,
+        offscreen: |w, h| unsafe { gl::ps4glCreateOffscreen(w, h) as usize }, draw_to: |p| unsafe { gl::ps4glDrawTo(p as *mut _); }, width: 1920, height: 1080,
     });
 
     let mut px = alloc::vec![0u32; gl::HUD_W * gl::HUD_H];
@@ -405,10 +415,12 @@ pub extern "C" fn main() -> i32 {
         }
         if pressed & 0x2000 != 0 { // CIRCLE
             client = client_test().unwrap_or_else(|e| format!("failed: {e}"));
+            match unsafe { gl::check() } { Ok(n) => log(&format!("graphics: {n} checks passed")), Err(e) => log(&format!("graphics check failed: {e}")) }
             log(&format!("client library: {client}"));
             frames = Frames::default();
             n = 0;
         }
+        if pressed & 0x800 != 0 { start::begin(); n = 0 } // R1
         if pressed & TRIANGLE != 0 {
             log(&format!("TRIANGLE: Android test, {}", frames.report()));
             android = match exec_test(0x4000).map_err(|e| format!("exec memory refused: {e}")).and_then(|_| {
@@ -455,10 +467,12 @@ pub extern "C" fn main() -> i32 {
             // The panel is 63 characters wide.
             let c: Vec<char> = format!("Client library: {client}").chars().collect();
             l.extend(c.chunks(62).map(|c| c.iter().collect::<String>()));
+            l.extend(format!("Roblox code: {}", start::status()).chars().collect::<Vec<char>>().chunks(62).map(|c| c.iter().collect::<String>()));
             l.extend(gates.iter().cloned());
             l.push(String::new());
             l.push("SQUARE: shaders compiled on the console, on and off".into());
             l.push("CIRCLE: load the Roblox client library, without starting it".into());
+            l.push("R1: run the start-up code of the Roblox library".into());
             l.push("sticks: camera   TRIANGLE: Android library test".into());
             l.push("in the test: left stick, X changes colour, OPTIONS returns".into());
             l.push("log: /data/rostation/log.txt".into());
