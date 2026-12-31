@@ -1,75 +1,87 @@
 # RoStation
 
-Экспериментальный слой совместимости Android для PlayStation 4 на Rust. **Roblox он пока не запускает.**
-Сейчас это проба (probe): она проверяет на консоли то, от чего зависит весь проект.
+**English** · [Русский](README.ru.md)
 
-Исследование и выбор архитектуры: см. технический отчёт. Устройство кода: [docs/architecture.md](docs/architecture.md).
-Что проверено и чем: [docs/test-results.md](docs/test-results.md).
+An experimental Android compatibility layer for the PlayStation 4, written in Rust. It runs the unmodified
+official Android client of Roblox on the console itself: no PC, no streaming, no Linux.
 
-## Проверка на консоли
+**Status (0.11.1, 2026-12-31).** On a PS4 Pro the client starts and draws its landing screen. Logging in and playing
+do not work yet: in 0.11.0 the client could not connect to Roblox's servers, and the fix in 0.11.1 has only been
+checked in an emulator. There is no sound. The controller was connected in 0.11.1 and has not been tried on the console yet.
 
-1. Включите GoldHEN и установите `IV0000-RSTN00001_00-ROSTATIONPROBE00.pkg` через Package Installer.
-2. Запустите RoStation Probe. Должны появиться 200 кубов и текстовая панель слева вверху.
-3. Подвигайте стики: камера должна поворачиваться. Подождите 30 секунд, пока накопится статистика кадров.
-4. Нажмите ТРЕУГОЛЬНИК. Должны появиться вращающийся куб и зелёный квадрат: левый стик двигает их, X меняет цвет, OPTIONS возвращает назад.
-   Это отдельное Android-приложение, загруженное нашим слоем. Если консоль запретит исполнение, программа покажет код ошибки или закроется.
-5. Нажмите КВАДРАТ. Консоль сама скомпилирует шейдеры из текста, и те же кубы станут рамками с просветами, которые качаются волной.
-   Повторное нажатие возвращает старые шейдеры.
-6. КРУГ проверяет, помещается ли `libroblox.so` в память. Файл нужно положить в `/data/rostation/client`. Перед этим проверяются функции C, потоки, память и файлы. Код клиента не запускается.
-7. Заберите по FTP `/data/rostation/log.txt` и `/data/ps4gl/log.txt`.
+This is not a product of Roblox or Sony. The client's protection and integrity checks are not bypassed.
 
-Проба не повышает привилегии и пишет только в эти две папки.
+How the code is built: [docs/architecture.en.md](docs/architecture.en.md).
+What was tested and how: [docs/test-results.md](docs/test-results.md).
 
-## Обновление без переустановки
+## Trying it on the console
 
-Начиная с 0.2.0 программа при запуске смотрит в `/data/rostation/update`. Положите туда по FTP сначала `eboot.bin`
-(из `build/pkg/stage`), затем `version.txt` с номером версии, например `0.2.1`. Более новая версия запустится сама.
-Если она не дожила до 30 кадров, в следующий раз запустится встроенная. L1 при запуске тоже выбирает встроенную.
-Проверено на PS4 Pro с прошивкой 12.00.
+1. Enable GoldHEN and install `IV0000-RSTN00001_00-ROSTATIONPROBE00.pkg` with the Package Installer.
+2. Start RoStation Probe. You should see 200 cubes and a text panel in the upper left corner.
+3. Move the sticks: the camera should turn. Wait 30 seconds for the frame statistics.
+4. Press TRIANGLE. A spinning cube and a green square should appear: the left stick moves them, X changes the colour, OPTIONS goes back.
+   This is a separate Android app loaded by our layer. If the console refuses to run it, the program shows an error code or closes.
+5. Press SQUARE. The console compiles shaders from text by itself, and the same cubes become frames that sway in a wave.
+   Press it again to return to the old shaders.
+6. CIRCLE checks whether `libroblox.so` fits into memory. Put the file into `/data/rostation/client`. C functions, threads, memory and files are checked first. No code of the client runs.
+7. R1 starts Roblox. It needs `libroblox.so`, the `assets` folder of the APK in `/data/rostation/root/data/app/assets`, and `cacert.pem` in `/data/rostation/root/data/data/com.roblox.client/files/exe`.
+   The first start is slow: the console compiles about 650 shaders and keeps them.
+8. Fetch `/data/rostation/log.txt` and `/data/ps4gl/log.txt` over FTP.
 
-Пакет можно ставить и без флешки: положить PKG по FTP в `/data/pkg` и выбрать источник `Hdd` в Package Installer GoldHEN.
+RoStation does not raise its privileges and writes only to these two folders.
 
-## Сборка
+## Updating without reinstalling
 
-Нужны: Rust stable, LLVM 18 или новее (`clang`, `ld.lld`, `llc`, `opt`, `llvm-link`, `llvm-mc`, `llvm-objcopy`), Python 3,
-[OpenOrbis PS4 Toolchain v0.5.4](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases) и .NET для `PkgTool.Core`.
-На Linux `PkgTool.Core` требует ещё OpenSSL 1.1.
+Since 0.2.0 the program looks into `/data/rostation/update` when it starts. Upload `eboot.bin` there over FTP first
+(from `build/pkg/stage`), then `version.txt` with the version number, for example `0.2.1`. A newer version starts by itself.
+If it does not live for 30 frames, the built-in one starts next time. Holding L1 at the start also picks the built-in one.
+Checked on a PS4 Pro with firmware 12.00.
+
+`eboot.bin` must have the right to run (`SITE CHMOD 777`). The package can also be installed without a USB stick: put the PKG
+into `/data/pkg` over FTP and choose the source `Hdd` in GoldHEN's Package Installer.
+
+## Building
+
+You need Rust stable, LLVM 18 or newer (`clang`, `ld.lld`, `llc`, `opt`, `llvm-link`, `llvm-mc`, `llvm-objcopy`), Python 3,
+[OpenOrbis PS4 Toolchain v0.5.4](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases) and .NET for `PkgTool.Core`.
+On Linux `PkgTool.Core` also needs OpenSSL 1.1.
 
     rustup target add x86_64-unknown-freebsd x86_64-linux-android
-    # OO_PS4_TOOLCHAIN указывает на папку OpenOrbis/PS4Toolchain
-    # один раз собрать компилятор шейдеров: <deps> содержит репозитории из списка ниже
+    # OO_PS4_TOOLCHAIN points to the folder OpenOrbis/PS4Toolchain
+    # build the shader compiler once: <deps> holds the repositories listed below
     git -C <deps>/opengnm-psbc apply "$PWD/native/opengnm-psbc.patch"
     sh tools/psbc-gen.sh <deps>/opengnm-psbc
     sh tools/build-shaderc.sh <deps> build/shaderc
     cargo xtask pkg        # build/pkg/*.pkg
-    cargo xtask guest      # только тестовое Android-приложение
-    cargo xtask selftest   # build/selftest/eboot.bin для shadPS4, без графики
+    cargo xtask guest      # only the Android test app
+    cargo xtask selftest   # build/selftest/eboot.bin for shadPS4, without graphics
     cargo test
 
-Компилятору шейдеров нужны [opengnm-psbc](https://github.com/PS4-OpenGNM/opengnm-psbc) `28697f00` (внутри Mesa: NIR и ACO),
+The shader compiler needs [opengnm-psbc](https://github.com/PS4-OpenGNM/opengnm-psbc) `28697f00` (with Mesa's NIR and ACO inside),
 [opengnm](https://github.com/PS4-OpenGNM/opengnm) `4b295ca5`, [glslang](https://github.com/KhronosGroup/glslang) 15.4.0 `8a85691a`,
 [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) `b32b336a`, [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) `ce4f29cd`
-и модули Python `mako` и `pyyaml`.
+and the Python modules `mako` and `pyyaml`.
 
-Сборка проверена на Ubuntu 24.04. На Windows она ещё не проверялась.
+The build was checked on Ubuntu 24.04. It has not been tried on Windows yet.
 
-## Отчёт о совместимости APK
+## Compatibility report for an APK
 
     cargo run -p compat -- report roblox.apk
 
-Программа только читает файл: показывает ABI, библиотеки x86_64 и системные функции, которых нам не хватает. Клиент она не меняет и не запускает.
+It only reads the file: it lists the ABIs, the x86_64 libraries and the system functions we lack. It neither changes nor runs the client.
 
-## Лицензии
+## Licences
 
-Код проекта: GPL-3.0-or-later (`LICENSE`). `third_party/android_java`: libjnivm (MIT) и классы Cordial (GPL-3.0). `third_party/ps4gl_gnm`: MIT, с тремя отмеченными изменениями (`THIRD_PARTY.md`), взят из
-[markabrazuk336-maker/PS4GL_GNM](https://github.com/markabrazuk336-maker/PS4GL_GNM), коммит в `UPSTREAM_COMMIT`.
-`native/mesa_stubs.c`: MIT, из vulkan-ps4 проекта PS4-OpenGNM.
+The project's code: GPL-3.0-or-later (`LICENSE`). `third_party/android_java`: libjnivm (MIT) and Cordial's classes (GPL-3.0).
+`third_party/ps4gl_gnm`: MIT, with marked changes (`THIRD_PARTY.md`), from
+[markabrazuk336-maker/PS4GL_GNM](https://github.com/markabrazuk336-maker/PS4GL_GNM), commit in `UPSTREAM_COMMIT`.
+`native/mesa_stubs.c`: MIT, from vulkan-ps4 of the PS4-OpenGNM project.
 
-Файлов Roblox в репозитории нет. Для проверки нужна собственная копия официального клиента, она не изменяется.
+There are no Roblox files in this repository. You need your own copy of the official client, and it is not changed.
 
-## Что ещё лежит в репозитории
+## What else is here
 
-- `update-<версия>/`: готовые файлы для обновления на консоли, `update/`: версия 0.2.1.
-- `IV0000-RSTN00001_00-ROSTATIONPROBE00.pkg`: пакет для первой установки. Дальше он обновляется сам.
-- `log-<версия>.txt`: журналы запусков на PS4 Pro.
-- `usb-backup-2026-12-31/`: старый пакет.
+- `update-<version>/`: ready files for updating the console; `update/` holds version 0.2.1.
+- `IV0000-RSTN00001_00-ROSTATIONPROBE00.pkg`: the package for the first installation. It updates itself afterwards.
+- `log-<version>.txt`: logs of runs on a PS4 Pro.
+- `usb-backup-2026-12-31/`: an old package.
