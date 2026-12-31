@@ -28,12 +28,15 @@ extern "C" fn clear(_m: u32) { let mut g = GL.lock().unwrap(); let r = Rect { co
 extern "C" fn enable(c: u32) { if c == 0x0C11 { GL.lock().unwrap().on = true } }
 extern "C" fn disable(c: u32) { if c == 0x0C11 { GL.lock().unwrap().on = false } }
 extern "C" fn scissor(x: i32, y: i32, w: i32, h: i32) { GL.lock().unwrap().scissor = [x, y, w, h] }
+extern "C" fn nothing() -> i32 { 0 }
 
 fn symbol(n: &str) -> Option<usize> {
     Some(match n {
         "glClearColor" => clear_color as *const () as usize, "glClear" => clear as *const () as usize,
         "glEnable" => enable as *const () as usize, "glDisable" => disable as *const () as usize,
         "glScissor" => scissor as *const () as usize,
+        // Shaders are not compiled here: the status stays 0 and the sample goes on without its cube.
+        _ if n.starts_with("gl") => nothing as *const () as usize,
         "pthread_create" => libc::pthread_create as *const () as usize, "pthread_join" => libc::pthread_join as *const () as usize,
         "memcpy" => libc::memcpy as *const () as usize, "memset" => libc::memset as *const () as usize,
         "memmove" => libc::memmove as *const () as usize,

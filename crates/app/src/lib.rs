@@ -106,9 +106,11 @@ extern "C" {
 /// The libc names the sample needs, plus GLES 2 calls that PS4GL really implements.
 /// Run-time GLSL goes to native/glsl_compiler.cpp.
 fn symbol(name: &str) -> Option<usize> {
-    const GL: &[&str] = &["glClear", "glClearColor", "glEnable", "glDisable", "glScissor", "glViewport", "glGetError",
-        "glCreateShader", "glShaderSource", "glCompileShader", "glGetShaderiv", "glGetShaderInfoLog", "glCreateProgram",
-        "glAttachShader", "glLinkProgram", "glGetProgramiv", "glUseProgram"];
+    const GL: &[&str] = &[
+        "glClear", "glClearColor", "glEnable", "glDisable", "glScissor", "glViewport", "glCreateShader",
+        "glShaderSource", "glCompileShader", "glGetShaderiv", "glGetShaderInfoLog", "glCreateProgram", "glAttachShader", "glLinkProgram",
+        "glGetProgramiv", "glUseProgram", "glGetUniformLocation", "glGetAttribLocation", "glUniform4f", "glGenBuffers", "glBindBuffer",
+        "glBufferData", "glVertexAttribPointer", "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glDrawArrays", "glGetError"];
     match name {
         "pthread_create" => Some(pthread_create as *const () as usize),
         "pthread_join" => Some(pthread_join as *const () as usize),
@@ -165,6 +167,18 @@ fn render_text(px: &mut [u32], lines: &[String]) {
 
 fn pad_of(d: &orbis::PadData) -> Pad { Pad { buttons: d.buttons, left: d.left, right: d.right, l2: d.l2, r2: d.r2 } }
 
+/// Runs `f` on a thread with an 8 MiB stack and waits for it.
+#[cfg(feature = "no-gpu-selftest")]
+fn big_stack(f: extern "C" fn(*mut u8) -> *mut u8, arg: *mut u8) {
+    extern "C" { fn pthread_attr_init(a: *mut usize) -> i32; fn pthread_attr_setstacksize(a: *mut usize, n: usize) -> i32; }
+    unsafe {
+        let (mut at, mut t) = (0usize, 0usize);
+        pthread_attr_init(&mut at);
+        pthread_attr_setstacksize(&mut at, 8 << 20);
+        if pthread_create(&mut t, (&raw const at).cast(), f, arg) == 0 { pthread_join(t, core::ptr::null_mut()); }
+    }
+}
+
 /// Emulator check of everything except graphics: shadPS4 cannot run PS4GL's shaders. OpenGL
 /// calls are only counted here. Never part of the package.
 #[cfg(feature = "no-gpu-selftest")]
@@ -173,6 +187,26 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
     static FRAMES: AtomicU32 = AtomicU32::new(0);
     static X: AtomicI32 = AtomicI32::new(0);
     extern "C" fn color(_: f32, _: f32, _: f32, _: f32) {}
+    static DRAWS: AtomicU32 = AtomicU32::new(0);
+    extern "C" fn nothing() -> i32 { 0 }
+    extern "C" fn create(kind: u32) -> u32 { kind.max(1) } // the shader name carries its kind
+    extern "C" fn draw(_: u32, _: i32, _: i32) { DRAWS.fetch_add(1, SeqCst); }
+    // The sample's text goes through the real compiler, on a thread with a large stack.
+    struct Job { vertex: bool, text: *const core::ffi::c_char, ok: bool }
+    static COMPILED: AtomicU32 = AtomicU32::new(1);
+    extern "C" fn work(j: *mut u8) -> *mut u8 {
+        let j = unsafe { &mut *j.cast::<Job>() };
+        let r = gl::compile_check(j.vertex, unsafe { core::ffi::CStr::from_ptr(j.text) });
+        log(&format!("selftest: shader of the Android sample {r:x?}"));
+        j.ok = r.is_ok();
+        core::ptr::null_mut()
+    }
+    extern "C" fn source(s: u32, _: i32, t: *const *const core::ffi::c_char, _: *const i32) {
+        let mut j = Job { vertex: s == 0x8B31, text: unsafe { *t }, ok: false };
+        big_stack(work, (&raw mut j).cast());
+        if !j.ok { COMPILED.store(0, SeqCst) }
+    }
+    extern "C" fn status(_: u32, _: u32, v: *mut i32) { unsafe { *v = COMPILED.load(SeqCst) as i32 } }
     extern "C" fn one(_: u32) {}
     extern "C" fn scissor(x: i32, _: i32, _: i32, _: i32) { X.store(x, SeqCst) }
     android_runtime::install(Platform {
@@ -182,6 +216,11 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
             "glClearColor" => Some(color as *const () as usize),
             "glClear" | "glEnable" | "glDisable" => Some(one as *const () as usize),
             "glScissor" => Some(scissor as *const () as usize),
+            "glCreateShader" | "glCreateProgram" => Some(create as *const () as usize),
+            "glShaderSource" => Some(source as *const () as usize),
+            "glGetShaderiv" | "glGetProgramiv" => Some(status as *const () as usize),
+            "glDrawArrays" => Some(draw as *const () as usize),
+            _ if n.starts_with("gl") => Some(nothing as *const () as usize),
             _ => symbol(n),
         },
     });
@@ -195,14 +234,7 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
         }
         core::ptr::null_mut()
     }
-    extern "C" { fn pthread_attr_init(a: *mut usize) -> i32; fn pthread_attr_setstacksize(a: *mut usize, n: usize) -> i32; }
-    unsafe {
-        let (mut at, mut t) = (0usize, 0usize);
-        pthread_attr_init(&mut at);
-        pthread_attr_setstacksize(&mut at, 8 << 20);
-        pthread_create(&mut t, (&raw const at).cast(), compile, core::ptr::null_mut());
-        pthread_join(t, core::ptr::null_mut());
-    }
+    big_stack(compile, core::ptr::null_mut());
     log(&format!("selftest: exec memory {:?}", exec_test(0x4000)));
     match start_guest() {
         Ok(mut a) => {
@@ -212,7 +244,7 @@ fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
             orbis::sleep_us(200_000);
             let x1 = X.load(SeqCst);
             a.stop();
-            log(&format!("selftest: Android sample {} frames, square x {x0} -> {x1}, stopped", FRAMES.load(SeqCst)));
+            log(&format!("selftest: Android sample {} frames, {} cubes, square x {x0} -> {x1}, stopped", FRAMES.load(SeqCst), DRAWS.load(SeqCst)));
         }
         Err(e) => log(&format!("selftest: Android sample failed: {e}")),
     }
