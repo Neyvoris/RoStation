@@ -108,18 +108,21 @@ pub unsafe fn moved(fd: c_int, out: bool, r: isize) {
 }
 unsafe fn prepare(fd: c_int, kind: c_int) {
     mark(&SOCKETS, fd, true);
+    mark(&NOT_WAITING, fd, false);
     let one = 1;
     k_setsockopt(fd, 0xffff, 0x800, (&raw const one).cast(), 4); // a closed peer is an error, not a signal
     if kind & 0x800 != 0 { files::fcntl(fd, 4, 0x802); }
 }
-/// PS4 sockets have an option of their own for not waiting, SO_NBIO. `fcntl` sets it as well, because
-/// a console that ignores O_NONBLOCK on sockets would wait for ever in `accept`.
-pub unsafe fn nonblocking(fd: c_int, on: bool) {
-    if !bit(&SOCKETS, fd) { return }
-    let (on, e) = (on as c_int, *__error());
-    k_setsockopt(fd, 0xffff, 0x1200, (&raw const on).cast(), 4);
-    *__error() = e;
+/// F_GETFL and F_SETFL of a socket, as Android's flags. PS4 sockets have an option of their own for
+/// not waiting, SO_NBIO; `fcntl` on the console refuses them.
+pub unsafe fn waiting(fd: c_int, set: Option<bool>) -> c_int {
+    let Some(on) = set else { return 2 | if bit(&NOT_WAITING, fd) { 0x800 } else { 0 } };
+    let v = on as c_int;
+    if done(k_setsockopt(fd, 0xffff, 0x1200, (&raw const v).cast(), 4)) < 0 { return -1 }
+    mark(&NOT_WAITING, fd, on);
+    0
 }
+pub fn is_socket(fd: c_int) -> bool { bit(&SOCKETS, fd) }
 unsafe extern "C" fn socket(d: c_int, kind: c_int, p: c_int) -> c_int {
     if d != 1 && d != 2 { return fail(97) }
     let fd = done(k_socket(d, kind & 0xf, p));
@@ -161,14 +164,27 @@ fn option(level: c_int, o: c_int) -> Option<(c_int, c_int)> {
     let to = match (level, o) {
         (1, 2) => 4, (1, 3) => 0x1008, (1, 4) => 0x1007, (1, 6) => 0x20, (1, 7) => 0x1001, (1, 8) => 0x1002, (1, 9) => 8,
         (1, 13) => 0x80, (1, 15) => 0x200, (1, 20) => 0x1006, (1, 21) => 0x1005,
-        (6, 1) => 1, (0, 1) => 3, (0, 2) => 4,
+        (6, 1) => 1, (6, 4) => 256, (6, 5) => 512, (6, 6) => 1024, (0, 1) => 3, (0, 2) => 4,
         _ => return None,
     };
     Some((if level == 1 { 0xffff } else { level }, to))
 }
 unsafe extern "C" fn setsockopt(s: c_int, level: c_int, o: c_int, v: *const c_void, n: u32) -> c_int {
     let Some((l, k)) = option(level, o) else { static SAID: AtomicI32 = AtomicI32::new(0); if SAID.fetch_add(1, Relaxed) < 6 { orbis::log(&format!("Android code: socket option {level}/{o} is not known here")) } return fail(92) };
-    done(k_setsockopt(s, l, k, v, n))
+    let mut r = k_setsockopt(s, l, k, v, n);
+    if r >= 0 { return r }
+    let e = android_error(*__error());
+    static SAID: Locked<Vec<(c_int, c_int)>> = Locked::new(Vec::new());
+    if SAID.with(|l| { let new = !l.contains(&(level, o)); if new { l.push((level, o)) } new }) { orbis::log(&format!("net {s}: the system refused option {level}/{o}, value {}, error {e}", if n >= 4 { *v.cast::<c_int>() } else { -1 })) }
+    // Linux cuts a buffer size that is too large; here the call fails. The largest that fits is taken.
+    if (level, o) == (1, 7) || (level, o) == (1, 8) {
+        let mut size = if n >= 4 { *v.cast::<c_int>() } else { 0 };
+        while r < 0 && size > 4096 { size /= 2; r = k_setsockopt(s, l, k, (&raw const size).cast(), 4) }
+        return if r < 0 { fail(e) } else { 0 };
+    }
+    // A mark on packets for routers. Linux takes any value, and nothing depends on it.
+    if (level, o) == (0, 1) { return 0 }
+    fail(e)
 }
 unsafe extern "C" fn getsockopt(s: c_int, level: c_int, o: c_int, v: P, n: *mut u32) -> c_int {
     let Some((l, k)) = option(level, o) else { return fail(92) };
@@ -234,6 +250,7 @@ unsafe extern "C" fn next_header(_m: P, _c: P) -> P { ptr::null_mut() }
 unsafe extern "C" fn ioctl(fd: c_int, cmd: c_int, p: P) -> c_int {
     match cmd {
         0x541b => done(k_ioctl(fd, 0x4004667f, p)),
+        0x5421 if is_socket(fd) => waiting(fd, Some(*p.cast::<c_int>() != 0)),
         0x5421 => done(k_ioctl(fd, 0x8004667e, p)),
         _ => { orbis::log(&format!("Android code: ioctl {cmd:#x} is not known here")); fail(25) }
     }
@@ -253,6 +270,7 @@ static TABLE: Locked<BTreeMap<c_int, Virtual>> = Locked::new(BTreeMap::new());
 static OURS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static WATCHED: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static SOCKETS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static NOT_WAITING: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 fn bit(b: &[AtomicU64; 16], fd: c_int) -> bool { (0..1024).contains(&fd) && b[fd as usize / 64].load(Acquire) >> (fd % 64) & 1 != 0 }
 fn mark(b: &[AtomicU64; 16], fd: c_int, on: bool) { if (0..1024).contains(&fd) { let m = 1 << (fd % 64); if on { b[fd as usize / 64].fetch_or(m, AcqRel); } else { b[fd as usize / 64].fetch_and(!m, AcqRel); } } }
 

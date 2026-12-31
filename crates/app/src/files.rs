@@ -134,9 +134,11 @@ unsafe extern "C" fn fallocate(fd: c_int, at: i64, n: i64) -> c_int {
 }
 pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
     match cmd {
+        // The console refuses F_SETFL on a socket, and the client then gives up before it connects.
+        3 | 4 if net::is_socket(fd) => net::waiting(fd, (cmd == 4).then_some(arg & 0x800 != 0)),
         0..=2 => done(sceKernelFcntl(fd, cmd, arg)),
         3 => { let r = done(sceKernelFcntl(fd, 3, 0usize)); if r < 0 { r } else { to_android(r) } }
-        4 => { let r = done(sceKernelFcntl(fd, 4, to_ps4(arg as c_int) as usize)); net::nonblocking(fd, arg & 0x800 != 0); r }
+        4 => { let r = done(sceKernelFcntl(fd, 4, to_ps4(arg as c_int) as usize)); if r < 0 { static SAID: AtomicU32 = AtomicU32::new(0); if SAID.fetch_add(1, Relaxed) < 5 { orbis::log(&format!("Android code: fcntl({fd}, F_SETFL, {arg:#x}) failed with {}", *__error())) } } r }
         // Record locks only work between processes, and there is one.
         5 => { *(arg as *mut i16) = 2; 0 }
         6 | 7 => 0,
@@ -163,7 +165,7 @@ unsafe extern "C" fn statvfs(p: S, out: *mut [u64; 14]) -> c_int {
         let mut b = [0u64; 256];
         let r = space(fd, b.as_mut_ptr());
         sceKernelClose(fd);
-        if r < 0 { return Err(38) }
+        if r < 0 { static SAID: AtomicU32 = AtomicU32::new(0); if SAID.fetch_add(1, Relaxed) < 2 { orbis::log(&format!("statvfs: the system gave {r:#x}, error {}", *__error())) } return Err(38) }
         if b[0] as u32 != 0x2003_0518 { orbis::log(&format!("statvfs: version {:#x} is not known here", b[0] as u32)); return Err(38) }
         let (size, all, free, usable, files, spare) = (b[2], b[4], b[5], b[6], b[7], b[8]);
         *out = [size, size, all, free, usable, files, spare, spare, 0, 0, 255, 0, 0, 0];
