@@ -5,7 +5,7 @@
 An experimental Android compatibility layer for the PlayStation 4, written in Rust. It runs the unmodified
 official Android client of Roblox on the console itself: no PC, no streaming, no Linux.
 
-**Status (0.12.0, 2026-12-31).** On a PS4 Pro the client starts, signs in with a code from a phone, and shows its menu
+**Status (0.12.1, 2026-12-31).** On a PS4 Pro the client starts, signs in with a code from a phone, and shows its menu
 and game pages at up to 60 frames a second. The controller and the sound work. A game (tried: RIVALS on 0.11.9) can be played
 with whole models and sharp pictures at 23 to 40 frames a second, slower while it loads. The client's patch cache is kept.
 Roblox closes the connection to a game after about a minute; see [the limit](docs/test-results.md#the-limit-roblox-ends-the-session). The sign-in is not kept between starts.
@@ -35,7 +35,7 @@ RoStation does not raise its privileges and writes only to these two folders.
 
 Since 0.2.0 the program looks into `/data/rostation/update` when it starts. Upload `eboot.bin` there over FTP first
 (from `build/pkg/stage`), then `version.txt` with the version number, for example `0.2.1`. A newer version starts by itself.
-If it does not live for 30 frames, the built-in one starts next time. Holding L1 at the start also picks the built-in one.
+If it does not live for 30 frames, the built-in one starts next time. Holding L1 at the start also picks the built-in one. Holding R2 at the start goes back to the version that ran well before (from 0.12.1 on).
 Checked on a PS4 Pro with firmware 12.00.
 
 `eboot.bin` must have the right to run (`SITE CHMOD 777`). The package can also be installed without a USB stick: put the PKG

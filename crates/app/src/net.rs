@@ -7,7 +7,7 @@
 //! another thread is noticed with that delay. Edge-triggered events are reported again after the
 //! descriptor was read or written, which is what programs that read until EAGAIN need.
 #![allow(clashing_extern_declarations)]
-use crate::{files, orbis, threads::{android_error, code, fail}};
+use crate::{files, netstat, orbis, threads::{android_error, code, fail}};
 use alloc::{borrow::ToOwned, boxed::Box, collections::BTreeMap, format, string::String, vec::Vec};
 use core::{cell::UnsafeCell, ffi::{c_char, c_int, c_long, c_void, CStr}, net::{Ipv4Addr, Ipv6Addr}, ptr, sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::*}};
 
@@ -64,7 +64,18 @@ impl<T> Locked<T> {
     }
 }
 unsafe fn done(r: c_int) -> c_int { if r < 0 { *__error() = android_error(*__error()) } r }
-unsafe fn long(fd: c_int, out: bool, r: isize) -> isize { if r < 0 { *__error() = android_error(*__error()) } touched(fd, out); moved(fd, out, r); r }
+/// The emulator's functions give -1 in 32 bits. No call moves that many bytes.
+fn whole(r: isize) -> isize { if r == u32::MAX as isize { -1 } else { r } }
+unsafe fn received(fd: c_int, r: isize) -> isize { let r = whole(r); if r < 0 { *__error() = android_error(*__error()) } touched(fd, false); moved(fd, false, r); r }
+/// `n` is what should have gone. Only a full buffer makes "may be written" news again.
+unsafe fn sent(fd: c_int, r: isize, n: usize) -> isize { let r = whole(r); if r < 0 { *__error() = android_error(*__error()) } if r < 0 || (r as usize) < n { touched(fd, true) } moved(fd, true, r); r }
+/// Linux lets a connected UDP socket name an address; here that is an error even for the address it is connected to.
+unsafe fn same_peer(s: c_int, a: &Addr) -> bool {
+    let (e, mut p, mut l) = (*__error(), Addr::new(), 128);
+    let same = android_error(e) == 106 && bit(&UDP, s) && k_getpeername(s, &mut p, &mut l) >= 0 && p.0[1..8] == a.0[1..8];
+    *__error() = e;
+    same
+}
 
 // Addresses. The PS4 has a length byte and a one-byte family where Android has a two-byte family.
 #[repr(C, align(8))] struct Addr([u8; 128]);
@@ -90,6 +101,8 @@ unsafe fn to_android(a: &mut Addr, len: u32, o: *mut u8, n: *mut u32) {
 #[derive(Clone, Copy)] struct Trace { on: bool, start: u64, out: usize, got: usize, polls: u8 }
 static TRACES: Locked<[Trace; 256]> = Locked::new([Trace { on: false, start: 0, out: 0, got: 0, polls: 0 }; 256]);
 static TRACED: AtomicI32 = AtomicI32::new(0);
+/// A game begins: its own connections get lines too, whatever the menu has used up.
+pub fn trace_more() { TRACED.store(130, Relaxed) }
 unsafe fn trace(fd: c_int, f: impl FnOnce(&mut Trace) -> Option<String>) {
     if !(0..256).contains(&fd) || TRACED.load(Relaxed) > 250 { return }
     let e = *__error();
@@ -97,6 +110,7 @@ unsafe fn trace(fd: c_int, f: impl FnOnce(&mut Trace) -> Option<String>) {
     *__error() = e;
 }
 pub unsafe fn moved(fd: c_int, out: bool, r: isize) {
+    if is_socket(fd) { let e = *__error(); netstat::moved(fd, bit(&UDP, fd), out, r, e); *__error() = e }
     trace(fd, |t| {
         let n = if out { &mut t.out } else { &mut t.got };
         let first = *n == 0;
@@ -128,7 +142,7 @@ pub fn is_socket(fd: c_int) -> bool { bit(&SOCKETS, fd) }
 unsafe extern "C" fn socket(d: c_int, kind: c_int, p: c_int) -> c_int {
     if d != 1 && d != 2 { return fail(97) }
     let fd = done(k_socket(d, kind & 0xf, p));
-    if fd >= 0 { prepare(fd, kind) }
+    if fd >= 0 { prepare(fd, kind); mark(&UDP, fd, kind & 0xf == 2) } else { let e = *__error(); netstat::error("socket", e); *__error() = e }
     fd
 }
 unsafe extern "C" fn socketpair(d: c_int, kind: c_int, p: c_int, o: *mut c_int) -> c_int {
@@ -143,10 +157,18 @@ unsafe extern "C" fn connect(s: c_int, a: *const u8, n: u32) -> c_int {
     let start = orbis::now_us();
     static BEGUN: AtomicI32 = AtomicI32::new(0);
     if BEGUN.fetch_add(1, Relaxed) < 12 { orbis::log(&format!("net {s}: connecting, family {}", a.0[1])) }
-    let r = done(k_connect(s, &a, n));
+    let mut r = done(k_connect(s, &a, n));
+    // Family 0 ends the connection of a UDP socket. This system does it and still answers with an error.
+    if r < 0 && a.0[1] == 0 && bit(&UDP, s) {
+        let (e, mut p, mut l) = (*__error(), Addr::new(), 128);
+        if done(k_getpeername(s, &mut p, &mut l)) < 0 && *__error() == 107 { r = 0 }
+        *__error() = e;
+    }
     if a.0[1] == 2 && (0..256).contains(&s) { TRACES.with(|t| t[s as usize] = Trace { on: true, start, out: 0, got: 0, polls: 0 }) }
     let e = *__error();
+    if r < 0 && e != 115 { netstat::error("connect", e) }
     trace(s, |_| Some(format!("connect to {}.{}.{}.{} port {} gave {r}, error {}", a.0[4], a.0[5], a.0[6], a.0[7], u16::from_be_bytes([a.0[2], a.0[3]]), if r < 0 { e } else { 0 })));
+    *__error() = e;
     r
 }
 unsafe extern "C" fn listen(s: c_int, n: c_int) -> c_int { done(k_listen(s, n)) }
@@ -164,17 +186,49 @@ unsafe extern "C" fn getpeername(s: c_int, a: *mut u8, n: *mut u32) -> c_int { l
 
 fn option(level: c_int, o: c_int) -> Option<(c_int, c_int)> {
     let to = match (level, o) {
-        (1, 2) => 4, (1, 3) => 0x1008, (1, 4) => 0x1007, (1, 6) => 0x20, (1, 7) => 0x1001, (1, 8) => 0x1002, (1, 9) => 8,
-        (1, 13) => 0x80, (1, 15) => 0x200, (1, 20) => 0x1006, (1, 21) => 0x1005,
-        (6, 1) => 1, (6, 4) => 256, (6, 5) => 512, (6, 6) => 1024, (0, 1) => 3, (0, 2) => 4,
+        (1, 2) => 4, (1, 3) => 0x1008, (1, 4) => 0x1007, (1, 5) => 0x10, (1, 6) => 0x20, (1, 7) => 0x1001, (1, 8) => 0x1002, (1, 9) => 8,
+        (1, 10) => 0x100, (1, 30) => 2, (1, 38) => 0x1016, (1, 13) => 0x80, (1, 15) => 0x200, (1, 20) => 0x1006, (1, 21) => 0x1005,
+        (6, 1) => 1, (6, 2) => 2, (6, 4) => 256, (6, 5) => 512, (6, 6) => 1024, (0, 1) => 3, (0, 2) => 4,
         _ => return None,
     };
     Some((if level == 1 { 0xffff } else { level }, to))
 }
+/// FreeBSD's IP_DONTFRAG. Linux has IP_MTU_DISCOVER there, with more values.
+const DONTFRAG: c_int = 67;
+/// Once for each option: which one, and what the caller is told.
+fn say_option(s: c_int, what: &str, level: c_int, o: c_int, e: c_int) {
+    static SAID: Locked<Vec<(c_int, c_int, bool)>> = Locked::new(Vec::new());
+    let key = (level, o, what == "set");
+    if SAID.with(|l| { let new = !l.contains(&key) && l.len() < 40; if new { l.push(key) } new }) {
+        let name = match (level, o) { (0, 10) => " (IP_MTU_DISCOVER)", (17, 103) => " (UDP_SEGMENT)", (17, 104) => " (UDP_GRO)", (0, 11) => " (IP_RECVERR)", _ => "" };
+        orbis::log(&format!("net {s}: {what} socket option {level}/{o}{name}: {}", if e == 0 { "done".into() } else { format!("refused with {e}") }));
+    }
+}
 unsafe extern "C" fn setsockopt(s: c_int, level: c_int, o: c_int, v: *const c_void, n: u32) -> c_int {
-    let Some((l, k)) = option(level, o) else { static SAID: AtomicI32 = AtomicI32::new(0); if SAID.fetch_add(1, Relaxed) < 6 { orbis::log(&format!("Android code: socket option {level}/{o} is not known here")) } return fail(92) };
+    if (level, o) == (0, 10) {
+        // DO and PROBE forbid fragments. DONT and WANT allow them; the path's own limit, which WANT would also
+        // use, is not known here.
+        if v.is_null() || n < 4 { return fail(22) }
+        let on: c_int = match *v.cast::<c_int>() { 2 | 3 => 1, 0 | 1 | 4 | 5 => 0, _ => return fail(22) };
+        let r = done(k_setsockopt(s, 0, DONTFRAG, (&raw const on).cast(), 4));
+        let e = *__error();
+        say_option(s, "set", level, o, if r < 0 { e } else { 0 });
+        *__error() = e;
+        return r
+    }
+    // What the console cannot do (UDP_GRO, UDP_SEGMENT and others) is refused as an older Linux refuses it:
+    // the caller then has to take one packet at a time, which it can.
+    let Some((l, k)) = option(level, o) else { say_option(s, "set", level, o, 92); return fail(92) };
     let mut r = k_setsockopt(s, l, k, v, n);
-    if r >= 0 { return r }
+    if r >= 0 {
+        static SIZES: AtomicI32 = AtomicI32::new(0);
+        if level == 1 && (o == 7 || o == 8) && n >= 4 && SIZES.fetch_add(1, Relaxed) < 12 {
+            let (mut has, mut l4) = (0, 4);
+            k_getsockopt(s, l, k, (&raw mut has).cast(), &mut l4);
+            orbis::log(&format!("net {s}: {} buffer of {} asked, {has} given", if o == 7 { "send" } else { "receive" }, *v.cast::<c_int>()));
+        }
+        return r
+    }
     let e = android_error(*__error());
     static SAID: Locked<Vec<(c_int, c_int)>> = Locked::new(Vec::new());
     if SAID.with(|l| { let new = !l.contains(&(level, o)); if new { l.push((level, o)) } new }) { orbis::log(&format!("net {s}: the system refused option {level}/{o}, value {}, error {e}", if n >= 4 { *v.cast::<c_int>() } else { -1 })) }
@@ -184,12 +238,21 @@ unsafe extern "C" fn setsockopt(s: c_int, level: c_int, o: c_int, v: *const c_vo
         while r < 0 && size > 4096 { size /= 2; r = k_setsockopt(s, l, k, (&raw const size).cast(), 4) }
         return if r < 0 { fail(e) } else { 0 };
     }
-    // A mark on packets for routers. Linux takes any value, and nothing depends on it.
-    if (level, o) == (0, 1) { return 0 }
     fail(e)
 }
 unsafe extern "C" fn getsockopt(s: c_int, level: c_int, o: c_int, v: P, n: *mut u32) -> c_int {
-    let Some((l, k)) = option(level, o) else { return fail(92) };
+    if v.is_null() || n.is_null() { return fail(14) }
+    if (level, o) == (0, 10) || (level, o) == (1, 39) {
+        if *n < 4 { return fail(22) }
+        let (mut own, mut len) = (Addr::new(), 128);
+        let mut on: c_int = 0;
+        let r = if level == 1 { on = 2; k_getsockname(s, &mut own, &mut len) } else { let mut l = 4; k_getsockopt(s, 0, DONTFRAG, (&raw mut on).cast(), &mut l) };
+        if done(r) < 0 { return -1 }
+        *v.cast::<c_int>() = if level == 1 { own.0[1] as c_int } else if on != 0 { 2 } else { 0 };
+        *n = 4;
+        return 0
+    }
+    let Some((l, k)) = option(level, o) else { say_option(s, "get", level, o, 92); return fail(92) };
     let r = done(k_getsockopt(s, l, k, v, n));
     if r >= 0 && (level, o) == (1, 4) && *n >= 4 {
         *v.cast::<c_int>() = android_error(*v.cast());
@@ -199,17 +262,36 @@ unsafe extern "C" fn getsockopt(s: c_int, level: c_int, o: c_int, v: P, n: *mut 
     r
 }
 
-fn flags(f: c_int) -> c_int { [(1, 1), (2, 2), (4, 4), (0x20, 0x10), (0x40, 0x80), (0x100, 0x40), (0x4000, 0x20000)].iter().filter(|(a, _)| f & a != 0).fold(0, |v, (_, b)| v | b) }
+/// MSG_ flags. Those that only advise are left out; one that is new here is logged once.
+fn flags(f: c_int) -> c_int {
+    const KNOWN: c_int = 1 | 2 | 4 | 0x20 | 0x40 | 0x80 | 0x100 | 0x800 | 0x2000 | 0x4000 | 0x1_0000 | 0x4000_0000;
+    static SAID: AtomicI32 = AtomicI32::new(0);
+    if f & !KNOWN != 0 && SAID.fetch_or(f & !KNOWN, Relaxed) & f != f & !KNOWN { orbis::log(&format!("net: message flags {f:#x} are not all known here")) }
+    [(1, 1), (2, 2), (4, 4), (0x20, 0x10), (0x40, 0x80), (0x80, 8), (0x100, 0x40), (0x4000, 0x20000)].iter().filter(|(a, _)| f & a != 0).fold(0, |v, (_, b)| v | b)
+}
+/// An error found after some messages had already been taken: Linux keeps it for the next call.
+static KEPT: [AtomicI32; 1024] = [const { AtomicI32::new(0) }; 1024];
+/// What `receive` has to answer without asking the system.
+fn before_receive(s: c_int, f: c_int) -> Option<c_int> {
+    // MSG_ERRQUEUE: nothing is ever put there, since IP_RECVERR is refused. It must not take ordinary data.
+    if f & 0x2000 != 0 { return Some(11) }
+    match usize::try_from(s).ok().and_then(|i| KEPT.get(i)).map_or(0, |k| if k.load(Relaxed) != 0 { k.swap(0, Relaxed) } else { 0 }) { 0 => None, e => Some(e) }
+}
 unsafe extern "C" fn sendto(s: c_int, p: *const c_void, n: usize, f: c_int, a: *const u8, len: u32) -> isize {
-    let r = if a.is_null() { k_sendto(s, p, n, flags(f), ptr::null(), 0) } else { match to_ps4(a, len) { Ok((a, len)) => k_sendto(s, p, n, flags(f), &a, len), Err(e) => return fail(e) as isize } };
-    long(s, true, r)
+    let r = if a.is_null() { k_sendto(s, p, n, flags(f), ptr::null(), 0) } else {
+        let (a, len) = match to_ps4(a, len) { Ok(a) => a, Err(e) => return fail(e) as isize };
+        let r = whole(k_sendto(s, p, n, flags(f), &a, len));
+        if r < 0 && same_peer(s, &a) { k_sendto(s, p, n, flags(f), ptr::null(), 0) } else { r }
+    };
+    sent(s, r, n)
 }
 unsafe extern "C" fn sendto_chk(s: c_int, p: *const c_void, n: usize, cap: usize, f: c_int, a: *const u8, len: u32) -> isize { crate::bionic::check(n <= cap, "sendto"); sendto(s, p, n, f, a, len) }
 unsafe extern "C" fn recvfrom(s: c_int, p: P, n: usize, f: c_int, a: *mut u8, len: *mut u32) -> isize {
+    if let Some(e) = before_receive(s, f) { return fail(e) as isize }
     let (mut own, mut l) = (Addr::new(), 128);
     let r = k_recvfrom(s, p, n, flags(f), &mut own, &mut l);
     if r >= 0 { to_android(&mut own, l, a, len) }
-    long(s, false, r)
+    received(s, r)
 }
 #[repr(C)] struct Msg { name: *mut Addr, name_len: u32, iov: P, iov_len: c_int, control: P, control_len: u32, flags: c_int }
 #[repr(C)] struct AndroidMsg { name: *mut u8, name_len: u32, iov: P, iov_len: usize, control: P, control_len: usize, flags: c_int }
@@ -218,11 +300,22 @@ unsafe extern "C" fn sendmsg(s: c_int, m: *const AndroidMsg, f: c_int) -> isize 
     let m = &*m;
     let mut a = (Addr::new(), 0);
     if !m.name.is_null() { a = match to_ps4(m.name, m.name_len) { Ok(a) => a, Err(e) => return fail(e) as isize } }
-    let own = Msg { name: if a.1 > 0 { &mut a.0 } else { ptr::null_mut() }, name_len: a.1, iov: m.iov, iov_len: m.iov_len as c_int, control: ptr::null_mut(), control_len: 0, flags: 0 };
-    long(s, true, k_sendmsg(s, &own, flags(f)))
+    if m.control_len > 0 {
+        // Extra data cannot be passed on. A size for cutting the message into packets changes what is sent.
+        let c = m.control.cast::<c_int>();
+        let (level, kind) = if m.control_len >= 16 && !c.is_null() { (*c.add(2), *c.add(3)) } else { (-1, -1) };
+        say_option(s, "message with", level, kind, if level == 17 { 22 } else { 0 });
+        if level == 17 { return fail(22) as isize }
+    }
+    let mut own = Msg { name: if a.1 > 0 { &mut a.0 } else { ptr::null_mut() }, name_len: a.1, iov: m.iov, iov_len: m.iov_len as c_int, control: ptr::null_mut(), control_len: 0, flags: 0 };
+    let n = if m.iov.is_null() { 0 } else { core::slice::from_raw_parts(m.iov.cast::<[usize; 2]>(), m.iov_len).iter().map(|v| v[1]).sum() };
+    let mut r = whole(k_sendmsg(s, &own, flags(f)));
+    if r < 0 && a.1 > 0 && same_peer(s, &a.0) { (own.name, own.name_len) = (ptr::null_mut(), 0); r = k_sendmsg(s, &own, flags(f)) }
+    sent(s, r, n)
 }
 /// Extra data beside the message is not passed on; its length is given as 0.
 unsafe extern "C" fn recvmsg(s: c_int, m: *mut AndroidMsg, f: c_int) -> isize {
+    if let Some(e) = before_receive(s, f) { return fail(e) as isize }
     let m = &mut *m;
     let mut a = Addr::new();
     let mut own = Msg { name: &mut a, name_len: 128, iov: m.iov, iov_len: m.iov_len as c_int, control: ptr::null_mut(), control_len: 0, flags: 0 };
@@ -232,21 +325,43 @@ unsafe extern "C" fn recvmsg(s: c_int, m: *mut AndroidMsg, f: c_int) -> isize {
         m.control_len = 0;
         m.flags = if own.flags & 0x10 != 0 { 0x20 } else { 0 };
     }
-    long(s, false, r)
+    received(s, r)
 }
 unsafe extern "C" fn sendmmsg(s: c_int, v: *mut ManyMsg, n: u32, f: c_int) -> c_int {
+    let n = n.min(1024);
     for i in 0..n { let m = &mut *v.add(i as usize); let r = sendmsg(s, &m.m, f); if r < 0 { return if i > 0 { i as c_int } else { -1 } } m.len = r as u32 }
     n as c_int
 }
-unsafe extern "C" fn recvmmsg(s: c_int, v: *mut ManyMsg, n: u32, f: c_int, _t: P) -> c_int {
-    for i in 0..n {
-        // Only the first message may be waited for: MSG_WAITFORONE, and good enough without it.
+/// `t` limits the time for all messages. Linux looks at it only after each message and may wait for ever for the
+/// next one; here the wait ends too. As there, the first message is waited for without a limit.
+unsafe extern "C" fn recvmmsg(s: c_int, v: *mut ManyMsg, n: u32, f: c_int, t: *mut [c_long; 2]) -> c_int {
+    let limit = if t.is_null() { None } else {
+        let [sec, ns] = *t;
+        if sec < 0 || !(0..1_000_000_000).contains(&ns) { return fail(22) }
+        Some((sec as u64).saturating_mul(1_000_000).saturating_add((ns as u64).div_ceil(1000)))
+    };
+    let start = orbis::now_us();
+    let left = || limit.map(|l| l.saturating_sub(orbis::now_us() - start));
+    let waits = f & 0x40 == 0 && !bit(&NOT_WAITING, s);
+    let mut got = 0;
+    for i in 0..n.min(1024) {
+        // MSG_WAITFORONE: only the first message may be waited for.
+        let more = if i > 0 && f & 0x1_0000 != 0 { 0x40 } else { 0 };
+        if i > 0 && waits && more == 0 { if let Some(l) = left() { if wait(&mut [PollFd { fd: s, events: 1, revents: 0 }], l.div_ceil(1000).min(i64::MAX as u64) as i64) <= 0 { break } } }
         let m = &mut *v.add(i as usize);
-        let r = recvmsg(s, &mut m.m, f & !0x10000 | if i > 0 { 0x40 } else { 0 });
-        if r < 0 { return if i > 0 { i as c_int } else { -1 } }
+        let r = recvmsg(s, &mut m.m, f & !0x1_0000 | more);
+        if r < 0 {
+            let e = *__error();
+            if i == 0 { return -1 }
+            if e != 11 && e != 4 { if let Some(k) = usize::try_from(s).ok().and_then(|i| KEPT.get(i)) { k.store(e, Relaxed) } }
+            break
+        }
         m.len = r as u32;
+        got = i as c_int + 1;
+        if left() == Some(0) { break }
     }
-    n as c_int
+    if let Some(l) = left() { *t = [l as c_long / 1_000_000, l as c_long % 1_000_000 * 1000] }
+    got
 }
 unsafe extern "C" fn next_header(_m: P, _c: P) -> P { ptr::null_mut() }
 unsafe extern "C" fn ioctl(fd: c_int, cmd: c_int, p: P) -> c_int {
@@ -260,7 +375,8 @@ unsafe extern "C" fn ioctl(fd: c_int, cmd: c_int, p: P) -> c_int {
 
 // Waiting.
 #[repr(C)] #[derive(Clone, Copy)] struct PollFd { fd: c_int, events: i16, revents: i16 }
-struct Watch { fd: c_int, events: u32, data: u64, told: u32 }
+/// `times`: how many expiries of a timer the last event stood for.
+struct Watch { fd: c_int, events: u32, data: u64, told: u32, times: u64 }
 enum Virtual {
     Event { count: u64, one: bool, wait: bool, write_end: c_int },
     /// Times in microseconds of the process clock; `next` is 0 when stopped.
@@ -271,6 +387,7 @@ static TABLE: Locked<BTreeMap<c_int, Virtual>> = Locked::new(BTreeMap::new());
 /// One bit for each descriptor in the table, and one for each that some `epoll` watches.
 static OURS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static WATCHED: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static UDP: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static SOCKETS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static NOT_WAITING: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 fn bit(b: &[AtomicU64; 16], fd: c_int) -> bool { (0..1024).contains(&fd) && b[fd as usize / 64].load(Acquire) >> (fd % 64) & 1 != 0 }
@@ -279,7 +396,7 @@ fn mark(b: &[AtomicU64; 16], fd: c_int, on: bool) { if (0..1024).contains(&fd) {
 /// The descriptor was read or written, so edge-triggered events may come again.
 pub fn touched(fd: c_int, out: bool) {
     if !bit(&WATCHED, fd) { return }
-    TABLE.with(|t| for v in t.values_mut() { if let Virtual::Epoll { list, .. } = v { for w in list { if w.fd == fd { w.told &= if out { !4 } else { !1 } } } } })
+    TABLE.with(|t| for v in t.values_mut() { if let Virtual::Epoll { list, .. } = v { for w in list { if w.fd == fd { w.told &= if out { !4 } else { !0x19 } } } } })
 }
 unsafe fn add(make: impl FnOnce(c_int) -> Virtual) -> c_int {
     let mut p = [0; 2];
@@ -289,10 +406,16 @@ unsafe fn add(make: impl FnOnce(c_int) -> Virtual) -> c_int {
     mark(&OURS, p[0], true);
     p[0]
 }
+/// Expiries of the timer `fd` that nobody has read yet.
+fn unread(t: &BTreeMap<c_int, Virtual>, fd: c_int) -> u64 {
+    match t.get(&fd) { Some(Virtual::Timer { next, every, .. }) => { let now = orbis::now_us(); if *next == 0 || now < *next { 0 } else if *every == 0 { 1 } else { (now - *next) / *every + 1 } } _ => 0 }
+}
 fn expirations(next: &mut u64, every: u64) -> u64 {
     let now = orbis::now_us();
     if *next == 0 || now < *next { return 0 }
-    let n = if every == 0 { *next = 0; 1 } else { let n = (now - *next) / every + 1; *next += n * every; n };
+    let late = now - *next;
+    let n = if every == 0 { *next = 0; 1 } else { let n = late / every + 1; *next += n * every; n };
+    netstat::timer(late, n);
     n
 }
 /// `read` of a descriptor from this file, or `None` for the others.
@@ -336,6 +459,9 @@ pub unsafe fn write(fd: c_int, p: *const c_void, n: usize) -> Option<isize> {
 pub unsafe fn closed(fd: c_int) {
     trace(fd, |t| { t.on = false; Some(format!("closed here after {} sent, {} received", t.out, t.got)) });
     mark(&SOCKETS, fd, false);
+    mark(&UDP, fd, false);
+    netstat::forget(fd);
+    if let Some(k) = usize::try_from(fd).ok().and_then(|i| KEPT.get(i)) { k.store(0, Relaxed) }
     if bit(&OURS, fd) {
         mark(&OURS, fd, false);
         if let Some(Virtual::Event { write_end, .. } | Virtual::Timer { write_end, .. } | Virtual::Epoll { write_end, .. }) = TABLE.with(|t| t.remove(&fd)) { sceKernelClose(write_end); }
@@ -385,24 +511,40 @@ unsafe fn sys_poll(f: *mut PollFd, n: u32, ms: c_int) -> c_int {
 }
 /// `poll` with timers. A negative time waits for ever.
 unsafe fn wait(f: &mut [PollFd], ms: i64) -> c_int {
-    let end = if ms < 0 { u64::MAX } else { orbis::now_us() + ms as u64 * 1000 };
+    let from = netstat::wait_begins();
+    let end = if ms < 0 { u64::MAX } else { from.saturating_add((ms as u64).saturating_mul(1000)) };
+    let n = wait_with(f, end, &orbis::now_us, &fires, &mut |f, left| {
+        if f.is_empty() { orbis::sleep_us(left as u32 * 1000); return 0 }
+        let n = sys_poll(f.as_mut_ptr(), f.len() as u32, left);
+        if done(n) < 0 { -*__error() } else { n }
+    });
+    netstat::wait_ends(from, end, n);
+    if n < 0 { let e = -n; netstat::error("wait", e); return fail(e) }
+    n
+}
+/// The same with the clock, the timers and the system's part given, so that a check can play them.
+/// `poll` answers with an error number below 0.
+fn wait_with(f: &mut [PollFd], end: u64, now: &dyn Fn() -> u64, fires: &dyn Fn(c_int) -> Option<u64>, poll: &mut dyn FnMut(&mut [PollFd], c_int) -> c_int) -> c_int {
     loop {
-        let now = orbis::now_us();
-        let (mut until, mut timers) = (end, 0);
-        for p in f.iter() { if p.fd >= 0 && p.events & 1 != 0 { if let Some(t) = fires(p.fd) { until = until.min(t); if t <= now { timers += 1 } } } }
-        let left = if timers > 0 { 0 } else { (until.saturating_sub(now)).div_ceil(1000).min(100) as c_int };
-        let n = if f.is_empty() { orbis::sleep_us(left as u32 * 1000); 0 } else { sys_poll(f.as_mut_ptr(), f.len() as u32, left) };
-        if n < 0 { return done(n) }
-        if timers > 0 {
-            let now = orbis::now_us();
-            for p in f.iter_mut() { if p.fd >= 0 && p.events & 1 != 0 && fires(p.fd).is_some_and(|t| t <= now) { p.revents |= 1 } }
-        }
+        let t = now();
+        let (mut until, mut timers) = (end, false);
+        for p in f.iter() { if p.fd >= 0 && p.events & 1 != 0 { if let Some(at) = fires(p.fd) { timers = true; until = until.min(at) } } }
+        // Another thread may set a timer meanwhile, and that does not wake this one: look again soon.
+        let left = until.saturating_sub(t).div_ceil(1000).min(if timers { 10 } else { 100 }) as c_int;
+        for p in f.iter_mut() { p.revents = 0 }
+        let n = poll(f, left);
+        // A signal of our own; the client has none that would have to end the wait.
+        if n == -4 { netstat::interrupted(); for p in f.iter_mut() { p.revents = 0 } } else if n < 0 { return n }
+        // After the wait and not only before it: a timer may have fired in the last moment (missed up to 0.12.0).
+        let t = now();
+        if timers { for p in f.iter_mut() { if p.fd >= 0 && p.events & 1 != 0 && fires(p.fd).is_some_and(|at| at <= t) { p.revents |= 1 } } }
         let n = f.iter().filter(|p| p.revents != 0).count() as c_int;
-        if n > 0 || orbis::now_us() >= end { return n }
+        if n > 0 || t >= end { return n }
     }
 }
 /// The four bits after the first five mean the same but are placed differently.
 unsafe fn polled(p: &PollFd, how: &str) {
+    if p.revents & 1 != 0 && is_socket(p.fd) { netstat::ready(p.fd) }
     if p.revents != 0 { trace(p.fd, |t| { t.polls = t.polls.saturating_add(1); (t.polls <= 3).then(|| format!("{how} asked {:#x}, got {:#x}", p.events, p.revents)) }) }
 }
 fn event_bits(e: i16) -> i16 { e & 0xdf | if e & 0x100 != 0 { 4 } else { 0 } }
@@ -442,9 +584,9 @@ unsafe extern "C" fn epoll_ctl(ep: c_int, op: c_int, fd: c_int, e: *const u8) ->
         let Some(Virtual::Epoll { list, .. }) = t.get_mut(&ep) else { return 22 };
         let at = list.iter().position(|w| w.fd == fd);
         match (op, at, new) {
-            (1, None, Some((events, data))) => { list.push(Watch { fd, events, data, told: 0 }); 0 }
+            (1, None, Some((events, data))) => { list.push(Watch { fd, events, data, told: 0, times: 0 }); 0 }
             (1, Some(_), _) => 17,
-            (3, Some(i), Some((events, data))) => { list[i] = Watch { fd, events, data, told: 0 }; 0 }
+            (3, Some(i), Some((events, data))) => { list[i] = Watch { fd, events, data, told: 0, times: 0 }; 0 }
             (2, Some(i), _) => { list.remove(i); 0 }
             (2 | 3, None, _) => 2,
             _ => 22,
@@ -457,28 +599,46 @@ unsafe extern "C" fn epoll_wait(ep: c_int, out: *mut u8, max: c_int, ms: c_int) 
     if max <= 0 { return fail(22) }
     let end = if ms < 0 { u64::MAX } else { orbis::now_us() + ms as u64 * 1000 };
     loop {
+        // An edge-triggered timer that nobody reads is news again each time it fires.
+        TABLE.with(|t| {
+            let late: Vec<_> = match t.get(&ep) { Some(Virtual::Epoll { list, .. }) => list.iter().filter(|w| w.events & 1 << 31 != 0 && w.told & 1 != 0 && bit(&OURS, w.fd)).map(|w| (w.fd, unread(t, w.fd), w.times)).filter(|(_, n, was)| n > was).collect(), _ => return };
+            if let Some(Virtual::Epoll { list, .. }) = t.get_mut(&ep) { for w in list { if late.iter().any(|l| l.0 == w.fd) { w.told &= !1 } } }
+        });
         let Some(mut own) = TABLE.with(|t| match t.get(&ep) { Some(Virtual::Epoll { list, .. }) => Some(list.iter()
             // Bits already reported to an edge-triggered watcher are not waited for.
-            .map(|w| PollFd { fd: w.fd, events: event_bits(w.events as i16) & if w.events & 1 << 31 != 0 { !(w.told as i16) } else { -1 }, revents: 0 }).filter(|p| p.events != 0).collect::<Vec<_>>()), _ => None }) else { return fail(9) };
+            // A closed connection is told once too, and one that waits for EPOLL_CTL_MOD (EPOLLONESHOT) is silent.
+            .filter(|w| w.events & 0x0fff_ffff != 0 && !(w.events & 1 << 31 != 0 && w.told & 0x18 != 0))
+            .map(|w| PollFd { fd: w.fd, events: event_bits(w.events as i16) & if w.events & 1 << 31 != 0 { !(w.told as i16) } else { -1 }, revents: 0 }).collect::<Vec<_>>()), _ => None }) else { return fail(9) };
         let left = end.saturating_sub(orbis::now_us()).div_ceil(1000).min(10) as i64;
-        if wait(&mut own, left) < 0 { return -1 }
+        let some = wait(&mut own, left);
+        if some < 0 { return -1 }
         for p in &own { polled(p, "epoll") }
-        let mut n = 0;
-        TABLE.with(|t| if let Some(Virtual::Epoll { list, .. }) = t.get_mut(&ep) {
+        let (mut n, mut told) = (0, Vec::new());
+        TABLE.with(|t| {
+            let times: Vec<_> = own.iter().filter(|p| p.revents & 1 != 0 && bit(&OURS, p.fd)).map(|p| (p.fd, unread(t, p.fd))).collect();
+            let Some(Virtual::Epoll { list, .. }) = t.get_mut(&ep) else { return };
             for p in own.iter().filter(|p| p.revents != 0) {
                 let Some(w) = list.iter_mut().find(|w| w.fd == p.fd) else { continue };
-                if n == max || w.events & 0x1fff_ffff == 0 { continue }
-                let got = p.revents as u32 & (w.events | 0x18);
+                if n == max || w.events & 0x0fff_ffff == 0 { continue }
+                let mut got = p.revents as u32 & (w.events | 0x18);
+                if p.revents & 4 != 0 { got |= w.events & 0x100 } // EPOLLWRNORM is the same as EPOLLOUT
+                // Two threads may wait for the same list: an edge goes to one of them.
+                if w.events & 1 << 31 != 0 { got &= !w.told }
                 if got == 0 { continue }
+                w.times = times.iter().find(|x| x.0 == w.fd).map_or(0, |x| x.1);
                 let o = out.add(n as usize * 12);
                 o.cast::<u32>().write_unaligned(got);
                 o.add(4).cast::<u64>().write_unaligned(w.data);
                 n += 1;
                 if w.events & 1 << 31 != 0 { w.told |= got }
                 if w.events & 1 << 30 != 0 { w.events = 0 }
+                told.push(w.fd);
             }
+            // More were ready than there was room for: those come first the next time, as on Linux.
+            if n == max { let (mut rest, mut done): (Vec<_>, Vec<_>) = core::mem::take(list).into_iter().partition(|w| !told.contains(&w.fd)); rest.append(&mut done); *list = rest }
         });
         if n > 0 || orbis::now_us() >= end { return n }
+        if some > 0 { orbis::sleep_us(1000) } // something this list does not ask for: do not turn in circles
     }
 }
 unsafe extern "C" fn eventfd(n: u32, f: c_int) -> c_int { add(|write_end| { if n > 0 { sceKernelWrite(write_end, c"x".as_ptr().cast(), 1); } Virtual::Event { count: n as u64, one: f & 1 != 0, wait: f & 0x800 == 0, write_end } }) }
@@ -607,6 +767,24 @@ pub fn symbol(name: &str) -> Option<usize> {
     }
 }
 
+/// Waits of 9, 10 and 11 ms for a timer of 10 ms, with a clock that only the wait moves; the same with a signal
+/// in the middle and with a timer that is set while another thread waits.
+fn timer_checks() -> bool {
+    use core::cell::Cell;
+    let run = |wait_ms: u64, set_at: u64, fire: u64, signal: bool| {
+        let (clock, signal) = (Cell::new(0u64), Cell::new(signal));
+        let mut f = [PollFd { fd: 5, events: 1, revents: 0 }];
+        let n = wait_with(&mut f, wait_ms * 1000, &|| clock.get(), &|_| Some(if clock.get() >= set_at { fire } else { u64::MAX }), &mut |_, left| {
+            if signal.replace(false) { clock.set(clock.get() + 300); return -4 }
+            clock.set(clock.get() + left as u64 * 1000);
+            0
+        });
+        (n, f[0].revents, clock.get() / 1000)
+    };
+    run(9, 0, 10_000, false) == (0, 0, 9) && run(10, 0, 10_000, false) == (1, 1, 10) && run(11, 0, 10_000, false) == (1, 1, 10)
+        && run(10, 0, 10_000, true).0 == 1 && run(500, 15_000, 30_000, false) == (1, 1, 30)
+        && run(0, 0, 10_000, false) == (0, 0, 0) && run(0, 0, 0, false).0 == 1
+}
 pub fn selftest() -> Result<usize, String> {
     let mut n = 0;
     macro_rules! want { ($n:literal, $e:expr) => { let e = *__error(); orbis::log(concat!("network step: ", $n)); *__error() = e; if !$e { return Err(format!("{}, errno {}", $n, *__error())) } n += 1; } }
@@ -628,6 +806,59 @@ pub fn selftest() -> Result<usize, String> {
         let took = orbis::now_us() - t0;
         want!("epoll_wait for a timer", r == 1 && out[..12] == ev(1, 77) && (20_000..300_000).contains(&took) && files::read(t, (&raw mut v).cast(), 8) == 8 && v >= 1);
         files::close(t);
+        want!("a timer that fires as the wait ends", timer_checks());
+        want!("epoll with little room, one-shot", {
+            let (a, b) = (eventfd(1, 0x800), eventfd(1, 0x800));
+            let ep = epoll_create1(0);
+            let mut o = [0u8; 12];
+            let mut seen = || if epoll_wait(ep, o.as_mut_ptr(), 1, 0) == 1 { o[4] } else { 0 };
+            epoll_ctl(ep, 1, a, ev(1, 1).as_ptr()); epoll_ctl(ep, 1, b, ev(1, 2).as_ptr());
+            let turns = [seen(), seen(), seen()] == [1, 2, 1];
+            epoll_ctl(ep, 3, a, ev(1 | 1 << 30, 1).as_ptr()); epoll_ctl(ep, 2, b, ptr::null());
+            let once = [seen(), seen()] == [1, 0] && epoll_ctl(ep, 3, a, ev(1 | 1 << 30, 1).as_ptr()) == 0 && seen() == 1;
+            for f in [a, b, ep] { files::close(f); }
+            turns && once
+        });
+
+        want!("edge-triggered: a timer nobody reads, a peer that hung up", {
+            let t = timerfd_create(1, 0x800);
+            timerfd_settime(t, 0, &[0, 20_000_000, 0, 10_000_000], ptr::null_mut());
+            let ep = epoll_create1(0);
+            let mut o = [0u8; 48];
+            epoll_ctl(ep, 1, t, ev(1 | 1 << 31, 5).as_ptr());
+            let timer = epoll_wait(ep, o.as_mut_ptr(), 4, 500) == 1 && epoll_wait(ep, o.as_mut_ptr(), 4, 0) == 0 && epoll_wait(ep, o.as_mut_ptr(), 4, 500) == 1;
+            files::close(t); files::close(ep);
+            timer
+        });
+
+        // UDP inside the console.
+        let (u, w) = (socket(2, 2 | 0x800, 0), socket(2, 2, 0));
+        let mut at = [0u8; 16]; at[0] = 2; at[4..8].copy_from_slice(&[127, 0, 0, 1]);
+        let mut len = 16;
+        want!("UDP socket", u >= 0 && w >= 0 && bind(w, at.as_ptr(), 16) == 0 && getsockname(w, at.as_mut_ptr(), &mut len) == 0 && connect(u, at.as_ptr(), 16) == 0);
+        let mut data = [[0u8; 8]; 4];
+        let iov: [[usize; 2]; 4] = core::array::from_fn(|i| [data[i].as_mut_ptr() as usize, 8]);
+        let mut from = [[0u8; 16]; 4];
+        let mut many: [ManyMsg; 4] = core::array::from_fn(|i| ManyMsg { m: AndroidMsg { name: from[i].as_mut_ptr(), name_len: 16, iov: (&raw const iov[i]) as P, iov_len: 1, control: ptr::null_mut(), control_len: 0, flags: 0 }, len: 0 });
+        let send = |n: usize| (0..n).all(|i| sendto(u, [i as u8 + 1; 8].as_ptr().cast(), i + 1, 0, ptr::null(), 0) == i as isize + 1);
+        want!("recvmmsg, MSG_WAITFORONE", send(3) && { orbis::sleep_us(5000); recvmmsg(w, many.as_mut_ptr(), 4, 0x1_0000, ptr::null_mut()) == 3 } && many[..3].iter().map(|m| m.len).eq([1, 2, 3]) && data[2][..4] == [3, 3, 3, 0] && from[2][0] == 2 && from[2][4..8] == [127, 0, 0, 1]);
+        want!("recvmmsg with a time limit", send(2) && { let (t0, mut l) = (orbis::now_us(), [0, 40_000_000]); recvmmsg(w, many.as_mut_ptr(), 4, 0, &mut l) == 2 && (35_000..300_000).contains(&(orbis::now_us() - t0)) && l == [0, 0] });
+        want!("recvmmsg without data", recvmmsg(w, many.as_mut_ptr(), 4, 0x40, ptr::null_mut()) == -1 && *__error() == 11 && recvmmsg(w, many.as_mut_ptr(), 4, 0, &mut [0, -1]) == -1 && *__error() == 22);
+        want!("MSG_ERRQUEUE takes no data", send(1) && { orbis::sleep_us(2000); recvfrom(w, data[0].as_mut_ptr().cast(), 8, 0x2000 | 0x40, ptr::null_mut(), ptr::null_mut()) == -1 && *__error() == 11 && recvfrom(w, data[0].as_mut_ptr().cast(), 8, 0x40, ptr::null_mut(), ptr::null_mut()) == 1 });
+        // Not every system has it. What counts: done and then visible, or refused with the right number.
+        let (mut mode, mut l) = (2i32, 4);
+        want!("IP_MTU_DISCOVER", match setsockopt(u, 0, 10, (&raw const mode).cast(), 4) { 0 => { mode = 0; getsockopt(u, 0, 10, (&raw mut mode).cast(), &mut l) == 0 && mode == 2 } _ => [92, 22, 95].contains(&*__error()) });
+        let r = sendto(u, data[0].as_ptr().cast(), 2, 0, at.as_ptr(), 16);
+        let e = *__error();
+        orbis::log(&format!("network step: sendto the connected address gave {r}, errno {e}"));
+        *__error() = e;
+        want!("sendto the connected address", r == 2);
+        // Only told: the emulator answers 0 and keeps the connection.
+        let r = connect(u, [0u8; 16].as_ptr(), 16);
+        let (mut p, mut l) = ([0u8; 16], 16);
+        orbis::log(&format!("network step: connect to nothing gave {r}, then getpeername {}", getpeername(u, p.as_mut_ptr(), &mut l)));
+        want!("UDP_GRO is refused", setsockopt(u, 17, 104, (&raw const mode).cast(), 4) == -1 && *__error() == 92);
+        files::close(u); files::close(w);
 
         // TCP inside the console.
         let s = socket(2, 1 | 0x800, 0);
@@ -658,6 +889,8 @@ pub fn selftest() -> Result<usize, String> {
         recvfrom(d, b.as_mut_ptr().cast(), 8, 0, ptr::null_mut(), ptr::null_mut());
         files::close(c);
         want!("closed peer", { let mut p = [PollFd { fd: d, events: 1, revents: 0 }]; poll(p.as_mut_ptr(), 1, 1000) == 1 && files::read(d, b.as_mut_ptr().cast(), 8) == 0 });
+        // One event for the end of the connection, not one at every call, and no turning in circles meanwhile.
+        want!("a closed peer is told once", { let first = epoll_wait(ep, out.as_mut_ptr(), 4, 1000); let t0 = orbis::now_us(); let again = epoll_wait(ep, out.as_mut_ptr(), 4, 30); first <= 1 && again == 0 && orbis::now_us() - t0 >= 29_000 });
         for f in [d, s, ep, e] { files::close(f); }
         want!("inet_pton, inet_ntop", inet_pton(2, c"10.0.0.7".as_ptr(), b.as_mut_ptr()) == 1 && b[..4] == [10, 0, 0, 7] && { let mut o = [0u8; 46]; !inet_ntop(10, LOOP6.as_ptr(), o.as_mut_ptr(), 46).is_null() && o.starts_with(b"::1\0") });
         want!("getaddrinfo of a number", { let mut o = ptr::null_mut(); let r = getaddrinfo(c"1.2.3.4".as_ptr(), c"443".as_ptr(), ptr::null(), &mut o); let good = r == 0 && (*o).kind == 1 && core::slice::from_raw_parts((*o).addr, 8) == [2, 0, 1, 187, 1, 2, 3, 4]; freeaddrinfo(o); good });

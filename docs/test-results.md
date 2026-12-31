@@ -220,6 +220,27 @@ In a RIVALS match 23 to 40 frames a second. One worker thread of the client was 
 
 0.12.0: samples the two busiest workers during a game with a signal and logs whether they were inside the client, RoStation or the system. Waiting on a futex no longer goes through one lock for all threads. Checked in the emulator.
 
+## 0.12.1: the network layer, 31.12.2026
+
+Checked in the emulator only, not on the console yet. 31 network checks pass (19 before).
+
+Errors found and fixed:
+
+- A timer that fired while a wait ended was not looked at again: a 10 ms wait with a 10 ms timer gave 0 events instead of 1. The event came with the next wait, so it was late and not lost.
+- `recvmmsg` ignored its time limit and `MSG_WAITFORONE`.
+- Epoll: `EPOLLONESHOT` was missing; with edge-triggered lists the end of a connection was told again at each call; a timer nobody reads was told once instead of at each expiry; "may be written" was told after every packet instead of only after a full buffer; a short list always favoured the same descriptors.
+- `IP_MTU_DISCOVER` was unknown. It now sets the system's `IP_DONTFRAG`; modes without an equal are refused.
+- `UDP_GRO` and `UDP_SEGMENT` do not exist on this system and are refused with `ENOPROTOOPT`, as an older Linux does.
+- `IP_TOS` was answered with success although nothing was set. It now gives the system's answer.
+- `MSG_ERRQUEUE` took ordinary data; it now gives `EAGAIN`. Control data that cannot be sent is refused instead of dropped.
+- `sendto` with the address a UDP socket is already connected to failed; Linux allows it.
+
+No difference found in: error numbers, sizes of the structures, absolute and relative timers, the clocks, and the order of pause, stop and leave when a game ends.
+
+New: network numbers every 5 s for the whole game (packets, bytes, errors, pauses, waits, late timers; no contents and no addresses). RoStation keeps the last two versions that ran well; R2 held at launch goes back to the one before.
+
+What this says about the disconnect after 60 s: no network error was in the 0.11.9 log before it, and none of the errors above would end a session after a fixed time. The connection is not known to be at fault. Whether anything changes needs a game on the console.
+
 ## The limit: Roblox ends the session
 
 Seen with 0.11.4 on 31.12.2026, twice in the same place: the client joins, plays, and is disconnected about 61 s after joining, with

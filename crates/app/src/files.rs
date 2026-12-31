@@ -161,7 +161,7 @@ unsafe extern "C" fn open(p: S, flags: c_int, mode: u32) -> c_int {
 }
 pub unsafe extern "C" fn close(fd: c_int) -> c_int { watch_close(fd); net::closed(fd); if crate::memory::keep_open(fd) { return 0 } done(sceKernelClose(fd)) }
 pub unsafe extern "C" fn read(fd: c_int, p: P, n: usize) -> isize { if let Some(r) = net::read(fd, p, n) { return r } let r = long(sceKernelRead(fd, p, n)); watch_data(fd, p, n, r, -1, false); net::moved(fd, false, r); net::touched(fd, false); r }
-pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(write_all(fd, p, n)); watch_data(fd, p, n, r, -1, true); net::moved(fd, true, r); net::touched(fd, true); r }
+pub unsafe extern "C" fn write(fd: c_int, p: *const c_void, n: usize) -> isize { if let Some(r) = net::write(fd, p, n) { return r } if (1..=2).contains(&fd) { say(p.cast(), n); return n as isize } let r = long(write_all(fd, p, n)); watch_data(fd, p, n, r, -1, true); net::moved(fd, true, r); if r < 0 || (r as usize) < n as usize || !net::is_socket(fd) { net::touched(fd, true) } r }
 /// Large writes go in parts. The 62 MiB patch cache arrived as zeros, and the log shall tell whether it was given as zeros.
 unsafe fn write_all(fd: c_int, p: *const c_void, n: usize) -> isize {
     const PART: usize = 1 << 20;
@@ -183,7 +183,7 @@ unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize {
         for p in parts { let r = write(fd, p[0] as *const c_void, p[1]); if r < 0 { return if all > 0 { all } else { r } } all += r; if (r as usize) < p[1] { break } }
         return all;
     }
-    let r = long(sceKernelWritev(fd, v, n)); watch_step(fd, "writev", n as i64, 0, r as i64); net::moved(fd, true, r); net::touched(fd, true); r }
+    let r = long(sceKernelWritev(fd, v, n)); watch_step(fd, "writev", n as i64, 0, r as i64); net::moved(fd, true, r); if r < 0 || (r as usize) < n as usize || !net::is_socket(fd) { net::touched(fd, true) } r }
 unsafe extern "C" fn pread(fd: c_int, p: P, n: usize, at: i64) -> isize { let r = long(k_pread(fd, p, n, at)); watch_data(fd, p, n, r, at, false); r }
 unsafe extern "C" fn pwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize { if n > 4 << 20 { orbis::log(&format!("files: pwrite of {} MiB at {at}, starts with {:02x?}", n >> 20, core::slice::from_raw_parts(p.cast::<u8>(), 8))) } let r = long(sceKernelPwrite(fd, p, n, at)); watch_data(fd, p, n, r, at, true); r }
 unsafe extern "C" fn lseek(fd: c_int, at: i64, from: c_int) -> i64 { let r = long(sceKernelLseek(fd, at, from) as isize) as i64; watch_step(fd, "lseek", at, from as i64, r); r }

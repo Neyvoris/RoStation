@@ -82,6 +82,7 @@ impl Launch {
         }
         if unsafe { cordial_take_game_left() } != 0 {
             log("game: left");
+            crate::screen::game_over();
             if core::mem::take(&mut self.playing) {
                 self.bare(&[3, 4, 5]);
                 if self.calls[6] != 0 { run(NAMES[6], |e, n| unsafe { cordial_appbridge_update_surface_app(self.calls[6], assets.as_ptr(), w, h, e, n) }); }

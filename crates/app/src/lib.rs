@@ -16,6 +16,7 @@ mod late;
 mod launch;
 mod memory;
 mod net;
+mod netstat;
 mod orbis;
 mod screen;
 mod settings;
@@ -190,6 +191,7 @@ fn network_test() {
     extern "C" fn run(_: *mut u8) -> *mut u8 {
         audio::check();
         match net::selftest() { Ok(n) => log(&format!("network: {n} checks passed")), Err(e) => log(&format!("network check failed: {e}")) }
+        log(&format!("network, numbers of these checks: {}", netstat::report()));
         log(&format!("network: {}", net::dns_test()));
         STATE.store(2, SeqCst);
         core::ptr::null_mut()
@@ -266,6 +268,7 @@ fn big_stack(f: extern "C" fn(*mut u8) -> *mut u8, arg: *mut u8) {
 /// calls are only counted here. Never part of the package.
 #[cfg(feature = "no-gpu-selftest")]
 fn selftest(pad: &Result<orbis::Controller, (&'static str, i32)>) -> ! {
+    log(&format!("going back to a previous version: {}", update::selftest()));
     use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::*};
     static FRAMES: AtomicU32 = AtomicU32::new(0);
     static X: AtomicI32 = AtomicI32::new(0);
@@ -380,8 +383,9 @@ pub extern "C" fn main() -> i32 {
     if let Err((f, e)) = &pad { info.push(format!("controller: {f} failed {e:#x}")); }
     for l in &info { log(l); }
 
-    let l1 = pad.as_ref().is_ok_and(|p| (0..20).any(|_| { orbis::sleep_us(5000); p.read().is_some_and(|d| d.buttons & 0x400 != 0) }));
-    info.push(format!("update: {}", update::start_newest(l1)));
+    let mut held = 0;
+    if let Ok(p) = &pad { for _ in 0..20 { orbis::sleep_us(5000); held |= p.read().map_or(0, |d| d.buttons) } }
+    info.push(format!("update: {}", update::start_newest(held & 0x400 != 0, held & 0x200 != 0)));
     log(info.last().unwrap());
 
     start::report_last();

@@ -13,6 +13,9 @@ const CLIENT: u32 = 2;
 static OWNER: AtomicU32 = AtomicU32::new(SCENE);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Processor time of the thread that shows the frames, in µs since its first frame.
+/// A game is on: the numbers in the log go on however long it takes.
+static PLAYING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub fn game_over() { PLAYING.store(false, SeqCst) }
 static DRAWER: AtomicUsize = AtomicUsize::new(0);
 fn cpu_us(id: i32) -> usize { let mut t = [0; 2]; if unsafe { crate::bionic::clock_gettime(id, &mut t) } < 0 { 0 } else { t[0] as usize * 1_000_000 + t[1] as usize / 1000 } }
 /// Nothing else draws in the emulator check.
@@ -41,7 +44,7 @@ pub fn swap() {
 }
 
 /// Pictures of a game: the client was asked to start one now.
-pub fn game() { GAME.store(orbis::now_us() as usize | 1, SeqCst) }
+pub fn game() { PLAYING.store(true, SeqCst); crate::net::trace_more(); GAME.store(orbis::now_us() as usize | 1, SeqCst) }
 static GAME: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 /// The number of the picture that the next `swap` takes, or 0.
 static WANTED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -80,15 +83,17 @@ pub fn give(mut input: impl FnMut()) {
         if game != 0 && taken < 6 && now as i64 - game as i64 > [6, 10, 15, 22, 35, 60][taken] * 1_000_000 { taken += 1; WANTED.store(6 + number % 12 + 1, SeqCst); number += 1 }
         if now - last < 5_000_000 { continue }
         let n = FRAMES.load(SeqCst);
-        if now - t0 < 600_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }
+        let playing = PLAYING.load(SeqCst);
+        if playing || now - t0 < 600_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }
         let d = DRAWER.load(SeqCst);
-        if now - t0 < 600_000_000 { log(&format!("screen: processor time {} ms in the thread that draws; {}", d.saturating_sub(drawer) / 1000, crate::threads::busiest())) }
+        if playing || now - t0 < 600_000_000 { log(&format!("screen: processor time {} ms in the thread that draws; {}", d.saturating_sub(drawer) / 1000, crate::threads::busiest())) }
         drawer = d;
         if let Some(p) = crate::profile::report() { log(&format!("profile: {p}")) }
         let mut r = [0 as core::ffi::c_char; 400];
         unsafe { gl::ps4glReport(r.as_mut_ptr(), 400) }
         let r = unsafe { core::ffi::CStr::from_ptr(r.as_ptr()) }.to_string_lossy();
-        if now - t0 < 600_000_000 { log(&format!("screen: {r}; {}", crate::memory::memory_left())) }
+        if playing || now - t0 < 600_000_000 { log(&format!("screen: {r}; {}", crate::memory::memory_left())) }
+        if playing || now - t0 < 600_000_000 { log(&format!("network: {}", crate::netstat::report())) }
         (last, seen) = (now, n);
     }
     log("screen: Roblox stopped, the scene is back");
