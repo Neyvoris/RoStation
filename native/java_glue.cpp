@@ -1,4 +1,11 @@
 // What the Java layer (third_party/android_java) needs from its host, for the PS4.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <deque>
+#include <thread>
+#include <vector>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -67,19 +74,104 @@ int rs_exceptions_work(void) {
 }
 }
 
-// No sound yet: every stream says that it could not be opened.
+extern "C" int rs_audio_open(uint32_t rate, uint32_t channels);
+extern "C" int rs_audio_output(int port, const void* data);
+extern "C" void rs_audio_close(int port);
+
+// Playback through the system's sound port (crates/app/src/audio.rs); no microphone.
 namespace cordial::audio {
-struct PlaybackStream::Impl {};
+struct PlaybackStream::Impl {
+    static constexpr uint32_t kFrames = 512;
+    struct Buffer { const uint8_t* data; uint32_t bytes, at; void* context; };
+    std::mutex lock;
+    std::deque<Buffer> queue;
+    uint32_t channels = 2, depth = 4;
+    DrainCallback drained = nullptr;
+    void* user = nullptr;
+    std::atomic<bool> active{false}, stop{false};
+    std::atomic<float> volume{1.0f};
+    int port = -1;
+    std::thread thread;
+
+    // The port waits for its hardware, so this loop needs no clock. Silence when nothing is queued.
+    void run() {
+        std::vector<int16_t> block(kFrames * channels);
+        std::vector<void*> done;
+        while (!stop.load()) {
+            uint8_t* out = reinterpret_cast<uint8_t*>(block.data());
+            const size_t want = block.size() * 2;
+            size_t have = 0;
+            DrainCallback cb;
+            void* who;
+            {
+                std::lock_guard<std::mutex> l(lock);
+                while (active.load() && have < want && !queue.empty()) {
+                    Buffer& b = queue.front();
+                    const size_t n = std::min<size_t>(want - have, b.bytes - b.at);
+                    std::memcpy(out + have, b.data + b.at, n);
+                    have += n; b.at += static_cast<uint32_t>(n);
+                    if (b.at == b.bytes) { done.push_back(b.context); queue.pop_front(); }
+                }
+                cb = drained; who = user;
+            }
+            std::memset(out + have, 0, want - have);
+            const float v = volume.load();
+            if (v < 0.999f) for (int16_t& x : block) x = static_cast<int16_t>(x * v);
+            // Outside the lock: the callback may enqueue again.
+            for (void* c : done) if (cb) cb(c, who);
+            done.clear();
+            if (rs_audio_output(port, block.data()) < 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+};
 struct CaptureStream::Impl {};
-PlaybackStream::PlaybackStream() : impl_(nullptr) {}
-PlaybackStream::~PlaybackStream() = default;
-bool PlaybackStream::open(uint32_t, uint32_t, uint32_t, uint32_t, bool, uint32_t, const std::string&) { return false; }
-void PlaybackStream::close() {}
-bool PlaybackStream::enqueue(const void*, uint32_t, void*) { return false; }
-void PlaybackStream::clear() {}
-void PlaybackStream::set_drain_callback(DrainCallback, void*) {}
-void PlaybackStream::set_active(bool) {}
-void PlaybackStream::set_volume_linear(float) {}
+PlaybackStream::PlaybackStream() : impl_(new Impl) {}
+PlaybackStream::~PlaybackStream() { close(); delete impl_; }
+bool PlaybackStream::open(uint32_t rate, uint32_t channels, uint32_t bits, uint32_t container, bool big_endian, uint32_t depth, const std::string&) {
+    close();
+    if (bits != 16 || container != 16 || big_endian) return false;
+    impl_->port = rs_audio_open(rate, channels);
+    if (impl_->port < 0) return false;
+    impl_->channels = channels;
+    impl_->depth = depth ? depth : 4;
+    impl_->stop = false;
+    impl_->thread = std::thread([i = impl_] { i->run(); });
+    return true;
+}
+void PlaybackStream::close() {
+    if (impl_->port < 0) return;
+    impl_->stop = true;
+    if (impl_->thread.joinable()) impl_->thread.join();
+    rs_audio_close(impl_->port);
+    impl_->port = -1;
+    impl_->active = false;
+    clear();
+}
+bool PlaybackStream::enqueue(const void* data, uint32_t bytes, void* context) {
+    std::lock_guard<std::mutex> l(impl_->lock);
+    if (impl_->port < 0 || !data || !bytes || impl_->queue.size() >= impl_->depth) return false;
+    impl_->queue.push_back({static_cast<const uint8_t*>(data), bytes, 0, context});
+    return true;
+}
+void PlaybackStream::clear() { std::lock_guard<std::mutex> l(impl_->lock); impl_->queue.clear(); }
+void PlaybackStream::set_drain_callback(DrainCallback cb, void* user) { std::lock_guard<std::mutex> l(impl_->lock); impl_->drained = cb; impl_->user = user; }
+void PlaybackStream::set_active(bool on) { impl_->active = on; }
+void PlaybackStream::set_volume_linear(float v) { impl_->volume = v < 0 ? 0 : v > 1 ? 1 : v; }
+extern "C" int rs_audio_check(void) {
+    static const int16_t quiet[1024] = {};
+    std::atomic<int> back{0};
+    PlaybackStream s;
+    if (!s.open(48000, 2, 16, 16, false, 4, {})) return -1;
+    s.set_drain_callback([](void*, void* n) { ++*static_cast<std::atomic<int>*>(n); }, &back);
+    s.set_active(true);
+    for (int i = 0, tries = 0; i < 20 && tries < 500;) {
+        if (s.enqueue(quiet, sizeof(quiet), nullptr)) i++;
+        else { tries++; std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    }
+    for (int k = 0; k < 100 && back < 20; k++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    s.close();
+    return back;
+}
 CaptureStream::CaptureStream() : impl_(nullptr) {}
 CaptureStream::~CaptureStream() = default;
 bool CaptureStream::open(uint32_t, uint32_t, const std::string&) { return false; }

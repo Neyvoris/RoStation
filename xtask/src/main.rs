@@ -105,6 +105,7 @@ fn pkg(d: &Dirs, selftest: bool) -> R {
         .arg(sc.join("libglslang.a")).arg(sc.join("libpsbc.a"))
         .args(["-lc", "-lkernel", "-lc++", "-lSceVideoOut", "-lSceGnmDriver", "-lSceSystemService", "-lSceUserService", "-lScePad"])
         .args(selftest.then_some("-lSceNet"))
+        .args(selftest.then_some("-lSceAudioOut"))
         .arg(tc.join("lib/crt1.o")))?;
     if selftest {
         let (fself, out) = (tc.join("bin").join(if cfg!(windows) { "windows/create-fself.exe" } else { "linux/create-fself" }), d.build.join("selftest"));

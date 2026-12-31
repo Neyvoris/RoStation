@@ -4,6 +4,7 @@
 //! ordinary homebrew process may execute an Android library. It does not run Roblox.
 #![no_std]
 extern crate alloc;
+mod audio;
 mod bionic;
 mod client;
 mod files;
@@ -186,6 +187,7 @@ fn network_test() {
     use core::sync::atomic::{AtomicU8, Ordering::SeqCst};
     static STATE: AtomicU8 = AtomicU8::new(0); // 1 running, 2 finished
     extern "C" fn run(_: *mut u8) -> *mut u8 {
+        audio::check();
         match net::selftest() { Ok(n) => log(&format!("network: {n} checks passed")), Err(e) => log(&format!("network check failed: {e}")) }
         log(&format!("network: {}", net::dns_test()));
         STATE.store(2, SeqCst);
