@@ -126,9 +126,16 @@ unsafe fn write_all(fd: c_int, p: *const c_void, n: usize) -> isize {
     }
     at as isize
 }
-unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize { let r = long(sceKernelWritev(fd, v, n)); net::moved(fd, true, r); net::touched(fd, true); r }
+unsafe extern "C" fn writev(fd: c_int, v: *const c_void, n: c_int) -> isize { 
+    let parts = core::slice::from_raw_parts(v.cast::<[usize; 2]>(), n.max(0) as usize);
+    if parts.iter().map(|p| p[1]).sum::<usize>() > 4 << 20 {
+        let mut all = 0;
+        for p in parts { let r = write(fd, p[0] as *const c_void, p[1]); if r < 0 { return if all > 0 { all } else { r } } all += r; if (r as usize) < p[1] { break } }
+        return all;
+    }
+    let r = long(sceKernelWritev(fd, v, n)); net::moved(fd, true, r); net::touched(fd, true); r }
 unsafe extern "C" fn pread(fd: c_int, p: P, n: usize, at: i64) -> isize { long(k_pread(fd, p, n, at)) }
-unsafe extern "C" fn pwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize { long(sceKernelPwrite(fd, p, n, at)) }
+unsafe extern "C" fn pwrite(fd: c_int, p: *const c_void, n: usize, at: i64) -> isize { if n > 4 << 20 { orbis::log(&format!("files: pwrite of {} MiB at {at}, starts with {:02x?}", n >> 20, core::slice::from_raw_parts(p.cast::<u8>(), 8))) } long(sceKernelPwrite(fd, p, n, at)) }
 unsafe extern "C" fn lseek(fd: c_int, at: i64, from: c_int) -> i64 { long(sceKernelLseek(fd, at, from) as isize) as i64 }
 unsafe fn fits(n: usize, cap: usize) { crate::bionic::check(n <= cap, "read or write") }
 unsafe extern "C" fn read_chk(fd: c_int, p: P, n: usize, cap: usize) -> isize { fits(n, cap); read(fd, p, n) }
@@ -171,25 +178,51 @@ unsafe fn convert(r: c_int, s: &Stat, o: *mut AndroidStat) -> c_int {
 pub unsafe fn identity(fd: c_int) -> Option<((u32, u32), i64)> { let mut s: Stat = core::mem::zeroed(); if sceKernelFstat(fd, &mut s) < 0 { None } else { Some(((s.dev, s.ino), s.size)) } }
 unsafe extern "C" fn stat(p: S, o: *mut AndroidStat) -> c_int { let mut s: Stat = core::mem::zeroed(); int(path(p).map(|p| convert(sceKernelStat(p.as_ptr().cast(), &mut s), &s, o))) }
 unsafe extern "C" fn fstat(fd: c_int, o: *mut AndroidStat) -> c_int { let mut s: Stat = core::mem::zeroed(); convert(sceKernelFstat(fd, &mut s), &s, o) }
-/// Android's `struct statvfs` from FreeBSD's `struct statfs`.
-#[cfg(not(feature = "no-gpu-selftest"))]
-unsafe extern "C" fn statvfs(p: S, out: *mut [u64; 14]) -> c_int {
-    crate::late::late! { Kernel; "_fstatfs" fn space(fd: c_int, b: *mut u64) -> c_int; }
-    int(path(p).and_then(|p| {
-        let fd = sceKernelOpen(p.as_ptr().cast(), 0, 0);
-        if fd < 0 { return Err(code(fd)) }
-        let mut b = [0u64; 256];
-        let r = space(fd, b.as_mut_ptr());
-        sceKernelClose(fd);
-        if r < 0 { static SAID: AtomicU32 = AtomicU32::new(0); if SAID.fetch_add(1, Relaxed) < 2 { orbis::log(&format!("statvfs: the system gave {r:#x}, error {}", *__error())) } return Err(38) }
-        if b[0] as u32 != 0x2003_0518 { orbis::log(&format!("statvfs: version {:#x} is not known here", b[0] as u32)); return Err(38) }
-        let (size, all, free, usable, files, spare) = (b[2], b[4], b[5], b[6], b[7], b[8]);
-        *out = [size, size, all, free, usable, files, spare, spare, 0, 0, 255, 0, 0, 0];
-        Ok(0)
-    }))
+/// What RoStation lets the client keep on the disk. The PS4 refuses to say how much is free (`_fstatfs` gives
+/// error 1), and without an answer the client treats its storage as unusable. So this is a limit set here, like
+/// Android's own per-app one, not a measurement; when the disk itself is full, writing fails as usual.
+const QUOTA: u64 = 4 << 30;
+unsafe fn used(dir: &str, deep: u32) -> u64 {
+    let Ok(p) = alloc::ffi::CString::new(dir) else { return 0 };
+    let d = opendir(p.as_ptr());
+    if d.is_null() { return 0 }
+    let mut all = 0;
+    loop {
+        let e = readdir(d);
+        if e.is_null() { break }
+        let name = CStr::from_ptr(e.cast::<c_char>().add(19)).to_string_lossy();
+        if name == "." || name == ".." { continue }
+        let path = format!("{dir}/{name}");
+        let Ok(p) = alloc::ffi::CString::new(path.as_str()) else { continue };
+        let mut s: AndroidStat = core::mem::zeroed();
+        if stat(p.as_ptr(), &mut s) < 0 { continue }
+        all += if s.mode & 0xf000 == 0x4000 { if deep > 0 { used(&path, deep - 1) } else { 0 } } else { s.size as u64 };
+    }
+    closedir(d);
+    all
 }
-#[cfg(feature = "no-gpu-selftest")]
-extern "C" fn statvfs(_p: S, _out: *mut [u64; 14]) -> c_int { fail(38) }
+/// Bytes the client may still write. Counted again at most once a minute.
+#[no_mangle] pub unsafe extern "C" fn rs_storage_left() -> u64 {
+    static LEFT: net::Locked<(u64, i64)> = net::Locked::new((0, 0));
+    LEFT.with(|l| {
+        let now = orbis::now_us() as i64;
+        if l.1 == 0 || now - l.1 > 60_000_000 {
+            let n = used("/data/data/com.roblox.client", 8) + used("/sdcard/Android/data/com.roblox.client", 8);
+            if l.1 == 0 { orbis::log(&format!("storage: Roblox uses {} MiB of the {} MiB given to it, counted in {} ms", n >> 20, QUOTA >> 20, (orbis::now_us() as i64 - now) / 1000)) }
+            *l = (QUOTA.saturating_sub(n), now);
+        }
+        l.0
+    })
+}
+/// Android's `struct statvfs`.
+unsafe extern "C" fn statvfs(p: S, out: *mut [u64; 14]) -> c_int {
+    let mut s: Stat = core::mem::zeroed();
+    if with(p, |p| sceKernelStat(p, &mut s)) < 0 { return -1 }
+    const BLOCK: u64 = 4096;
+    let left = rs_storage_left() / BLOCK;
+    *out = [BLOCK, BLOCK, QUOTA / BLOCK, left, left, 1 << 20, 1 << 19, 1 << 19, 0, 0, 255, 0, 0, 0];
+    0
+}
 unsafe extern "C" fn access(p: S, _mode: c_int) -> c_int { let mut s: Stat = core::mem::zeroed(); with(p, |p| sceKernelStat(p, &mut s)) }
 unsafe extern "C" fn mkdir(p: S, mode: u32) -> c_int { with(p, |p| sceKernelMkdir(p, mode)) }
 unsafe extern "C" fn rmdir(p: S) -> c_int { with(p, |p| sceKernelRmdir(p)) }
@@ -286,7 +319,20 @@ unsafe extern "C" fn fclose(f: P) -> c_int { if is_std(f) { 0 } else { c_fclose(
 unsafe extern "C" fn fflush(f: P) -> c_int { if is_std(f) { 0 } else { let r = c_fflush(f); if r != 0 { translate() } r } }
 unsafe extern "C" fn fread(p: P, s: usize, n: usize, f: P) -> usize { if is_std(f) { 0 } else { c_fread(p, s, n, f) } }
 unsafe extern "C" fn fread_chk(p: P, s: usize, n: usize, f: P, cap: usize) -> usize { fits(s.saturating_mul(n), cap); fread(p, s, n, f) }
-pub unsafe extern "C" fn fwrite(p: *const c_void, s: usize, n: usize, f: P) -> usize { if is_std(f) { say(p.cast(), s * n); return n } let r = c_fwrite(p, s, n, f); if r < n { translate() } r }
+/// As `write_all`, for the C library's files.
+unsafe fn fwrite_all(p: *const c_void, s: usize, n: usize, f: P) -> usize {
+    let all = s * n;
+    let b = core::slice::from_raw_parts(p.cast::<u8>(), all);
+    orbis::log(&format!("files: fwrite of {} MiB, starts with {:02x?}, {} zeros in the first 4096", all >> 20, &b[..8], b[..4096].iter().filter(|b| **b == 0).count()));
+    let mut at = 0;
+    while at < all {
+        let r = c_fwrite(p.cast::<u8>().add(at).cast(), 1, (1 << 20).min(all - at), f);
+        if r == 0 { break }
+        at += r;
+    }
+    at / s
+}
+pub unsafe extern "C" fn fwrite(p: *const c_void, s: usize, n: usize, f: P) -> usize { if is_std(f) { say(p.cast(), s * n); return n } let r = if s.saturating_mul(n) > 4 << 20 { fwrite_all(p, s, n, f) } else { c_fwrite(p, s, n, f) }; if r < n { translate() } r }
 unsafe extern "C" fn fwrite_chk(p: *const c_void, s: usize, n: usize, f: P, cap: usize) -> usize { fits(s.saturating_mul(n), cap); fwrite(p, s, n, f) }
 pub unsafe extern "C" fn fgetc(f: P) -> c_int { if is_std(f) { -1 } else { c_fgetc(f) } }
 pub unsafe extern "C" fn ungetc(c: c_int, f: P) -> c_int { if is_std(f) { -1 } else { c_ungetc(c, f) } }

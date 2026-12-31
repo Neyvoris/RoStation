@@ -19,6 +19,7 @@
 #include "to_jni.h"
 #include <vector>
 #include <sys/statvfs.h>
+extern "C" unsigned long long rs_storage_left(void);	// RoStation: crates/app/src/files.rs
 
 #include <atomic>
 #include <cctype>
@@ -1033,16 +1034,8 @@ public:
 class LocalStorageManager : public Object {
 public:
     static jlong getAllocatableBytes(ENV*, Object*) {
-        struct statvfs vfs {};
-        if (statvfs(".", &vfs) != 0) {
-            // Reporting zero would be the lie that is suspected of causing this
-            // in the first place, so say nothing is known by failing loudly in
-            // the log rather than quietly claiming a full disk.
-            cordial_logf(CORDIAL_LOG_WARN, "disk", "getAllocatableBytes: statvfs failed");
-            return 0;
-        }
-        auto bytes = static_cast<jlong>(vfs.f_bavail) * static_cast<jlong>(vfs.f_frsize);
-        return bytes;
+        // RoStation: the PS4 does not tell its free space; the program sets a limit.
+        return static_cast<jlong>(rs_storage_left());
     }
 
     static void Register(ENV* env) {

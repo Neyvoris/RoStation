@@ -307,6 +307,7 @@ int ps4glInit( size_t videoPoolBytes )
 	return 1;
 }
 
+static void TexCount();
 void ps4glSwapBuffers( void )
 {
 	if ( s_video < 0 )
@@ -348,6 +349,7 @@ void ps4glSwapBuffers( void )
 	}
 	s_frame++;
 	s_frameNo = s_frame;
+	if ( s_frame % 64 == 0 ) TexCount();
 	s_back ^= 1;
 	s_fbIdx = ( s_fbIdx + 1 ) % 3;
 	ApplySupersampling();
@@ -2033,9 +2035,18 @@ static void CacheRead()
 	ps4glLog( "ps4gl: %zu compiled shaders on disk", s_shaderCache.size() );
 }
 // Строка для журнала о работе драйвера с прошлого вызова.
+static int s_texStat[4];
+static void TexCount()
+{
+	int n[4] = {};
+	for ( auto &t : s_textures ) if ( t.second->mem ) { const int m = t.second->w > t.second->h ? t.second->w : t.second->h; n[m <= 64 ? 0 : m <= 256 ? 1 : m <= 1024 ? 2 : 3]++; }
+	memcpy( s_texStat, n, sizeof( n ) );
+}
 extern "C" void ps4glReport( char *out, int cap )
 {
-	snprintf( out, cap, "%d shaders compiled in %llu ms, %d from disk", s_shaderStat.built, (unsigned long long)s_shaderStat.us / 1000, s_shaderStat.cached );
+	// текстуры по большей стороне: до 64, до 256, до 1024, больше. Список меняет только поток рисования, поэтому числа — из него
+	snprintf( out, cap, "%d shaders compiled in %llu ms, %d from disk; textures up to 64: %d, 256: %d, 1024: %d, larger: %d; video memory %llu MiB", s_shaderStat.built, (unsigned long long)s_shaderStat.us / 1000, s_shaderStat.cached,
+	          s_texStat[0], s_texStat[1], s_texStat[2], s_texStat[3], (unsigned long long)( s_gpuUsed >> 20 ) );
 	s_shaderStat = {};
 }
 

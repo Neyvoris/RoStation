@@ -163,6 +163,20 @@
 - `glCopyTexSubImage2D` accepts every colour format; before it failed with error 502 in each frame.
 - Constant and code caches are cleared with the others. OpenGL errors are logged with the place, large writes with their first bytes, and pictures are saved inside a game.
 
+## 0.11.5 on the PS4 Pro and 0.11.6, 31.12.2026
+
+0.11.5 on the console, one start, two places of one game (RIVALS):
+
+- Graphics checks: 19 of 19. No OpenGL error in the client's log, against hundreds in 0.11.4. No failed memory request, about 1.2 GiB free in the game.
+- About 65 s of very few frames while loading, then 60 frames a second.
+- The game's logo was drawn from a texture about 16 pixels wide: larger levels never arrived. About 30 of the game's own materials failed to load, with an empty asset name. The sharp 3D picture was not captured.
+- Roblox's own disconnect came 60.5 s after joining, see below. The program itself did not crash.
+
+0.11.6, checked in the emulator only:
+
+- Roblox gets an answer to how much it may store: a limit of 4 GiB less what it uses, because the PS4 refuses `_fstatfs`. Before, it got an error or 0. That the small textures come from this is a guess.
+- Sound: the client's stereo stream at 48 kHz goes to the system's port. 20 of 20 test buffers were played in the emulator.
+
 ## The limit: Roblox ends the session
 
 Seen with 0.11.4 on 31.12.2026, twice in the same place: the client joins, plays, and is disconnected about 61 s after joining, with
