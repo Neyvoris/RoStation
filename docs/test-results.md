@@ -60,5 +60,18 @@
 
 - 0 of 594 functions missing. 8 new checks for the Android libraries pass.
 - The first code of the unmodified Roblox library runs: all 2409 constructors, 364 ms. `JNI_OnLoad` is not called.
-- Not run anywhere yet: the new OpenGL functions (stencil, texture copies, DXT parts, offscreen surface). shadPS4 cannot run PS4GL's shaders, so CIRCLE checks them on the console by reading pixels back.
+- The new OpenGL functions (stencil, texture copies, DXT parts, offscreen surface) need the console: shadPS4 cannot run PS4GL's shaders, so CIRCLE checks them on the console by reading pixels back.
 - Not seen working yet: the crash report of `start.rs`, because nothing crashed.
+
+## 0.8.0 on the PS4 Pro, 2026-12-31
+
+- **The first code of the unmodified Roblox library runs on the console**: all 2409 constructors, 274 ms, no error. 0 of 594 functions missing.
+- CIRCLE: C 28, threads 13, memory 14, files 21, Android libraries 8, text and system 13, network 19 and graphics 10 checks passed. The graphics checks read real pixels back. www.roblox.com found in 170 ms.
+- 60 FPS. With the client library loaded twice (R1, then CIRCLE) 24 MiB of flexible memory were left, once 279.
+- One block of code can be 256 MiB, not 384.
+
+## 0.9.0 in the emulator, 2026-12-31
+
+- The Java side (`third_party/android_java`) starts, C++ exceptions work, and `JNI_OnLoad` of the unmodified library returns JNI 1.6 in 8 ms.
+- Nine Java methods the client looked up there have no answer yet: six about purchases and advertising, `saveImageToAlbum`, `onExtendedAnalyticsRecvCallback`, `onVrSessionStateUpdate`. They are listed in the log as "java-missing".
+- Not run on the console yet.

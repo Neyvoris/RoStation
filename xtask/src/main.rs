@@ -57,6 +57,37 @@ fn pkg(d: &Dirs, selftest: bool) -> R {
     if !sc.join("libglslang.a").exists() { return Err("run tools/build-shaderc.sh first, see README.md".into()) }
     let native = d.root.join("native");
     let mut objs = vec![];
+    // The Java side of Android: a virtual machine without bytecode and the classes the client asks for.
+    let java = d.root.join("third_party/android_java");
+    let (vm, classes) = (java.join("libjnivm"), java.join("cordial"));
+    let mut list: Vec<(PathBuf, String, bool)> = vec![];
+    for dir in [vm.join("src/jnivm"), vm.join("src/jnivm/internal"), classes.clone(), classes.join("jnivm_logger")] {
+        let mut names: Vec<_> = fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|f| f.ends_with(".cpp")).collect();
+        names.sort();
+        list.extend(names.into_iter().map(|f| (dir.clone(), f, true)));
+    }
+    list.push((native.clone(), "java_glue.cpp".into(), true));
+    fs::create_dir_all(d.build.join("java")).map_err(|e| e.to_string())?;
+    let mut jobs = vec![];
+    for (i, (dir, src, _)) in list.iter().enumerate() {
+        let (src, o) = (dir.join(src), d.build.join(format!("java/{i:02}-{src}.o")));
+        objs.push(o.clone());
+        // These rarely change and take a minute, so an object newer than its source stays.
+        let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+        if time(&o) > time(&src) { continue }
+        let mut c = Command::new(llvm("clang++"));
+        c.args(["--target=x86_64-pc-freebsd12-elf", "-march=btver2", "-fPIC", "-funwind-tables", "-O2", "-w", "-D_GNU_SOURCE", "-DHAVE_LOGGER", "-DEnableJNIVMGC", "-DJNIVM_FAKE_JNI_SYNTAX=0", "-std=c++17", "-isysroot"]).arg(&tc)
+            .arg("-isystem").arg(tc.join("include/c++/v1")).arg("-isystem").arg(tc.join("include"));
+        for i in [vm.join("include"), vm.join("src"), classes.join("jnivm_logger"), classes.clone()] { c.arg("-I").arg(i); }
+        c.arg("-c").arg(&src).arg("-o").arg(&o);
+        jobs.push(c);
+    }
+    let n = std::thread::available_parallelism().map_or(2, |n| n.get());
+    while !jobs.is_empty() {
+        let mut part: Vec<_> = jobs.split_off(jobs.len().saturating_sub(n));
+        let running: Vec<_> = part.iter_mut().map(|c| c.spawn()).collect();
+        for r in running { if !r.and_then(|mut p| p.wait()).map_err(|e| e.to_string())?.success() { return Err("the Java side did not compile".into()) } }
+    }
     for (dir, src, cxx) in [(gl.join("src"), "ps4gl.cpp", true), (gl.join("src"), "ps4gl_heap.c", false),
         (native.clone(), "glsl_compiler.cpp", true), (native.clone(), "mesa_stubs.c", false), (native.clone(), "varargs.c", false)] {
         let o = d.build.join(format!("{src}.o"));

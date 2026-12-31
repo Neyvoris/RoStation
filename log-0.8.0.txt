@@ -1,0 +1,887 @@
+      1007 ms  RoStation probe 0.1.1  (this is not Roblox)
+      1018 ms  firmware 12.00  PS4 Pro mode: yes
+      1018 ms  direct memory 5120 MiB, flexible free Ok(438) MiB
+      1018 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1060 ms  GPU scene ready
+     12705 ms  TRIANGLE: Android test, fps 59.9  worst 16.7 ms  late 0/99  cpu 0.25 ms
+     12706 ms  exec test: mprotect(R+X), 16 KiB
+     12706 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     12706 ms  exec test passed
+     12707 ms  Android library mapped at 0x20036c000, 64 KiB
+     12707 ms  [android] hello-android: onCreate
+     12707 ms  [android] hello-android: rendering
+     29873 ms  [android] hello-android: stopped
+     29873 ms  Android test: sample ran for 17 s and stopped cleanly
+     29886 ms  exec test: mprotect(R+X), 65536 KiB
+     29887 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     29914 ms  exec test: mprotect(R+X), 131072 KiB
+     29916 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     29970 ms  exec test: mprotect(R+X), 262144 KiB
+     29973 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     30058 ms  exec test: mprotect(R+X), 393216 KiB
+     30062 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     30074 ms  code block: 384 MiB OK
+     30075 ms  fs:0x28 test (if this is the last line, the slot is not readable)
+     30475 ms  fs:0x28 main 0x0, thread 0x0
+     30475 ms  fs:0x28: readable, stable
+     50477 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.25 ms
+
+      1194 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1204 ms  firmware 12.00  PS4 Pro mode: yes
+      1204 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1204 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1321 ms  update: none delivered
+      1363 ms  GPU scene ready
+      3342 ms  fps 60.2  worst 16.7 ms  late 0/119  cpu 0.25 ms
+      3343 ms  running well
+      3959 ms  SQUARE: compiling shaders from text (if this is the last line, the compiler crashed)
+      4249 ms  shaders: compiled here in 289.8 ms
+      4295 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+      6145 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+      8147 ms  fps 59.9  worst 16.7 ms  late 0/119  cpu 0.08 ms  (new shaders)
+     26165 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.08 ms  (new shaders)
+     46185 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.08 ms  (new shaders)
+
+      1204 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1215 ms  firmware 12.00  PS4 Pro mode: yes
+      1215 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1215 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1335 ms  update: starting 0.2.1 (if this is the last line, it crashed)
+
+      1030 ms  RoStation probe 0.2.1  (this is not Roblox)
+      1040 ms  firmware 12.00  PS4 Pro mode: yes
+      1040 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1041 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1157 ms  update: this is the delivered version
+      1184 ms  GPU scene ready
+      2698 ms  TRIANGLE: Android test, fps 60.1  worst 16.7 ms  late 0/91  cpu 0.26 ms
+      2698 ms  exec test: mprotect(R+X), 16 KiB
+      2698 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      2698 ms  exec test passed
+      2699 ms  Android library mapped at 0x20036c000, 64 KiB
+      2699 ms  [android] hello-android: onCreate
+      2995 ms  [android] hello-android: cube ready, shaders compiled from text
+      3030 ms  [android] hello-android: rendering
+
+      1219 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1230 ms  firmware 12.00  PS4 Pro mode: yes
+      1230 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1230 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1349 ms  update: starting 0.2.2 (if this is the last line, it crashed)
+
+      1049 ms  RoStation probe 0.2.2  (this is not Roblox)
+      1059 ms  firmware 12.00  PS4 Pro mode: yes
+      1060 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1060 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1178 ms  update: this is the delivered version
+      1211 ms  GPU scene ready
+      1691 ms  running well
+      3192 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.28 ms
+     10867 ms  TRIANGLE: Android test, fps 59.9  worst 16.7 ms  late 0/100  cpu 0.28 ms
+     10867 ms  exec test: mprotect(R+X), 16 KiB
+     10867 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     10867 ms  exec test passed
+     10868 ms  Android library mapped at 0x20036c000, 64 KiB
+     10868 ms  [android] hello-android: onCreate
+     11145 ms  [android] hello-android: cube ready, shaders compiled from text
+     11180 ms  [android] hello-android: rendering
+     18658 ms  [android] hello-android: stopped
+     18658 ms  Android test: sample ran for 7 s and stopped cleanly
+     18671 ms  exec test: mprotect(R+X), 65536 KiB
+     18672 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     18699 ms  exec test: mprotect(R+X), 131072 KiB
+     18701 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     18755 ms  exec test: mprotect(R+X), 262144 KiB
+     18759 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     18843 ms  exec test: mprotect(R+X), 393216 KiB
+     18848 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     18859 ms  code block: 384 MiB OK
+     18860 ms  fs:0x28 test (if this is the last line, the slot is not readable)
+     19260 ms  fs:0x28 main 0x0, thread 0x0
+     19261 ms  fs:0x28: readable, stable
+     21244 ms  fps 60.0  worst 16.7 ms  late 0/119  cpu 0.28 ms
+     39262 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+     59282 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+     79269 ms  client library: reading
+     80448 ms  client library: 117 MiB, 594 imports, 529 not provided yet
+     80448 ms  client library: mapping (if this is the last line, it did not fit)
+     80559 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(154) MiB
+     80567 ms  client library: 133 MiB mapped, 598841 relocations, read 1178 ms, load 111 ms; 529 of 594 functions missing, not started
+     82539 ms  fps 60.4  worst 16.7 ms  late 0/119  cpu 0.28 ms
+    100557 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    120577 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    140598 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    160618 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    180638 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    200658 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    220678 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    240699 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    260719 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    280739 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    300759 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    320779 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    340799 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    360820 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    380840 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    400860 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    420880 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    440900 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    460921 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    480941 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+
+      1242 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1252 ms  firmware 12.00  PS4 Pro mode: yes
+      1252 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1253 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1372 ms  update: starting 0.2.2 (if this is the last line, it crashed)
+
+       954 ms  RoStation probe 0.2.2  (this is not Roblox)
+       965 ms  firmware 12.00  PS4 Pro mode: yes
+       965 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+       965 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1080 ms  update: this is the delivered version
+      1110 ms  GPU scene ready
+      1590 ms  running well
+      3091 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.28 ms
+
+      1265 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1276 ms  firmware 12.00  PS4 Pro mode: yes
+      1276 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1276 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1395 ms  update: starting 0.3.0 (if this is the last line, it crashed)
+
+       955 ms  RoStation probe 0.3.0  (this is not Roblox)
+       965 ms  firmware 12.00  PS4 Pro mode: yes
+       966 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+       966 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1084 ms  update: this is the delivered version
+      1116 ms  GPU scene ready
+      1596 ms  running well
+      3097 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.28 ms
+      4903 ms  C library: 28 checks passed, 117 functions passed on
+      4903 ms  client library: reading
+      4989 ms  client library: 117 MiB, 594 imports, 326 not provided yet
+      4989 ms  client library: mapping (if this is the last line, it did not fit)
+      5103 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(170) MiB
+      5111 ms  client library: 133 MiB mapped, 598841 relocations, read 106 ms, load 114 ms; 326 of 594 functions missing, not started
+      6954 ms  C library: 28 checks passed, 117 functions passed on
+      6955 ms  client library: reading
+      7041 ms  client library: 117 MiB, 594 imports, 326 not provided yet
+      7041 ms  client library: mapping (if this is the last line, it did not fit)
+      7156 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(170) MiB
+      7163 ms  client library: 133 MiB mapped, 598841 relocations, read 106 ms, load 115 ms; 326 of 594 functions missing, not started
+      7688 ms  C library: 28 checks passed, 117 functions passed on
+      7689 ms  client library: reading
+      7775 ms  client library: 117 MiB, 594 imports, 326 not provided yet
+      7775 ms  client library: mapping (if this is the last line, it did not fit)
+      7889 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(170) MiB
+      7897 ms  client library: 133 MiB mapped, 598841 relocations, read 106 ms, load 114 ms; 326 of 594 functions missing, not started
+      8322 ms  C library: 28 checks passed, 117 functions passed on
+      8323 ms  client library: reading
+      8409 ms  client library: 117 MiB, 594 imports, 326 not provided yet
+      8409 ms  client library: mapping (if this is the last line, it did not fit)
+      8523 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(170) MiB
+      8531 ms  client library: 133 MiB mapped, 598841 relocations, read 105 ms, load 114 ms; 326 of 594 functions missing, not started
+     10504 ms  fps 60.3  worst 16.7 ms  late 0/119  cpu 0.28 ms
+     13427 ms  C library: 28 checks passed, 117 functions passed on
+     13428 ms  client library: reading
+     13514 ms  client library: 117 MiB, 594 imports, 326 not provided yet
+     13514 ms  client library: mapping (if this is the last line, it did not fit)
+     13628 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(170) MiB
+     13636 ms  client library: 133 MiB mapped, 598841 relocations, read 105 ms, load 114 ms; 326 of 594 functions missing, not started
+     14730 ms  C library: 28 checks passed, 117 functions passed on
+     14730 ms  client library: reading
+     14816 ms  client library: 117 MiB, 594 imports, 326 not provided yet
+     14816 ms  client library: mapping (if this is the last line, it did not fit)
+     14929 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(170) MiB
+     14937 ms  client library: 133 MiB mapped, 598841 relocations, read 106 ms, load 114 ms; 326 of 594 functions missing, not started
+     16911 ms  fps 60.3  worst 16.7 ms  late 0/119  cpu 0.28 ms
+     23004 ms  C library: 28 checks passed, 117 functions passed on
+     23005 ms  client library: reading
+     23091 ms  client library: 117 MiB, 594 imports, 326 not provided yet
+     23091 ms  client library: mapping (if this is the last line, it did not fit)
+     23206 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(170) MiB
+     23213 ms  client library: 133 MiB mapped, 598841 relocations, read 106 ms, load 115 ms; 326 of 594 functions missing, not started
+     25186 ms  fps 60.4  worst 16.7 ms  late 0/119  cpu 0.28 ms
+     43204 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+     63224 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+     83244 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    103265 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    123285 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    143305 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    163325 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    183345 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    203365 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    223386 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    243406 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    263426 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    283446 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    303466 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    323487 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    343507 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    363527 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    383547 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    403567 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    423588 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    443608 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    463628 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    483648 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    503668 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    523689 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    543709 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    563729 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    583749 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    603769 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    623790 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    643810 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    663830 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    683850 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    703870 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    723891 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    743911 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    763931 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    783951 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    803971 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    823992 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    844012 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    864032 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    884052 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    904072 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    924093 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    944113 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    964133 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    984153 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1004173 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1024194 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1044214 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1064234 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1084254 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1104274 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1124295 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1144315 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1164335 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1184355 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1204375 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1224395 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1244416 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1264436 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1284456 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1304476 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1324496 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+   1344517 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+
+      1437 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1447 ms  firmware 12.00  PS4 Pro mode: yes
+      1447 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1448 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1564 ms  update: starting 0.3.0 (if this is the last line, it crashed)
+
+       948 ms  RoStation probe 0.3.0  (this is not Roblox)
+       958 ms  firmware 12.00  PS4 Pro mode: yes
+       959 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+       959 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1076 ms  update: this is the delivered version
+      1104 ms  GPU scene ready
+      1584 ms  running well
+      3085 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.28 ms
+      4407 ms  C library: 28 checks passed, 117 functions passed on
+      4408 ms  client library: reading
+      4494 ms  client library: 117 MiB, 594 imports, 326 not provided yet
+      4494 ms  client library: mapping (if this is the last line, it did not fit)
+      4608 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(170) MiB
+      4616 ms  client library: 133 MiB mapped, 598841 relocations, read 106 ms, load 114 ms; 326 of 594 functions missing, not started
+      6589 ms  fps 60.3  worst 16.7 ms  late 0/119  cpu 0.28 ms
+
+      1426 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1436 ms  firmware 12.00  PS4 Pro mode: yes
+      1437 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1437 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1554 ms  update: starting 0.4.0 (if this is the last line, it crashed)
+
+       953 ms  RoStation probe 0.4.0  (this is not Roblox)
+       964 ms  firmware 12.00  PS4 Pro mode: yes
+       964 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+       964 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1082 ms  update: this is the delivered version
+      1114 ms  GPU scene ready
+      1594 ms  running well
+      3095 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.30 ms
+      5564 ms  SQUARE: compiling shaders from text (if this is the last line, the compiler crashed)
+      5848 ms  shaders: compiled here in 283.2 ms
+      5893 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+      6782 ms  TRIANGLE: Android test, fps 59.9  worst 16.7 ms  late 0/19  cpu 0.30 ms
+      6783 ms  exec test: mprotect(R+X), 16 KiB
+      6783 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      6783 ms  exec test passed
+      6783 ms  Android library mapped at 0x20036c000, 64 KiB
+      6784 ms  [android] hello-android: onCreate
+      6800 ms  [android] hello-android: cube ready, shaders compiled from text
+      6835 ms  [android] hello-android: rendering
+      9852 ms  [android] hello-android: stopped
+      9852 ms  Android test: sample ran for 3 s and stopped cleanly
+      9865 ms  exec test: mprotect(R+X), 65536 KiB
+      9866 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      9894 ms  exec test: mprotect(R+X), 131072 KiB
+      9895 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      9950 ms  exec test: mprotect(R+X), 262144 KiB
+      9953 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     10037 ms  exec test: mprotect(R+X), 393216 KiB
+     10042 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     10053 ms  code block: 384 MiB OK
+     10054 ms  fs:0x28 test (if this is the last line, the slot is not readable)
+     10454 ms  fs:0x28 main 0x0, thread 0x0
+     10454 ms  fs:0x28: readable, stable
+     12438 ms  fps 60.0  worst 16.7 ms  late 0/119  cpu 0.30 ms
+     13293 ms  C library: 28 checks passed, 113 functions passed on
+     13361 ms  threads and locks: 13 checks passed
+     13410 ms  memory: 14 checks passed
+     13410 ms  client library: reading
+     13500 ms  client library: 117 MiB, 594 imports, 263 not provided yet
+     13500 ms  client library: mapping (if this is the last line, it did not fit)
+     13611 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(134) MiB
+     13619 ms  client library: 133 MiB mapped, 598841 relocations, read 227 ms, load 111 ms; 263 of 594 functions missing, not started
+     14244 ms  C library: 28 checks passed, 113 functions passed on
+     14313 ms  threads and locks: 13 checks passed
+     14362 ms  memory: 14 checks passed
+     14362 ms  client library: reading
+     14453 ms  client library: 117 MiB, 594 imports, 263 not provided yet
+     14453 ms  client library: mapping (if this is the last line, it did not fit)
+     14564 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(134) MiB
+     14572 ms  client library: 133 MiB mapped, 598841 relocations, read 228 ms, load 111 ms; 263 of 594 functions missing, not started
+     14928 ms  C library: 28 checks passed, 113 functions passed on
+     14996 ms  threads and locks: 13 checks passed
+     15045 ms  memory: 14 checks passed
+     15045 ms  client library: reading
+     15135 ms  client library: 117 MiB, 594 imports, 263 not provided yet
+     15136 ms  client library: mapping (if this is the last line, it did not fit)
+     15246 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(130) MiB
+     15254 ms  client library: 133 MiB mapped, 598841 relocations, read 227 ms, load 111 ms; 263 of 594 functions missing, not started
+     17226 ms  fps 60.4  worst 16.7 ms  late 0/119  cpu 0.31 ms
+     19166 ms  C library: 28 checks passed, 113 functions passed on
+     19234 ms  threads and locks: 13 checks passed
+     19283 ms  memory: 14 checks passed
+     19283 ms  client library: reading
+     19374 ms  client library: 117 MiB, 594 imports, 263 not provided yet
+     19374 ms  client library: mapping (if this is the last line, it did not fit)
+     19485 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(130) MiB
+     19493 ms  client library: 133 MiB mapped, 598841 relocations, read 228 ms, load 111 ms; 263 of 594 functions missing, not started
+     21464 ms  fps 60.4  worst 16.7 ms  late 0/119  cpu 0.31 ms
+     36817 ms  C library: 28 checks passed, 113 functions passed on
+     36885 ms  threads and locks: 13 checks passed
+     36934 ms  memory: 14 checks passed
+     36934 ms  client library: reading
+     37024 ms  client library: 117 MiB, 594 imports, 263 not provided yet
+     37024 ms  client library: mapping (if this is the last line, it did not fit)
+     37135 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(130) MiB
+     37142 ms  client library: 133 MiB mapped, 598841 relocations, read 227 ms, load 111 ms; 263 of 594 functions missing, not started
+     39115 ms  fps 60.4  worst 16.7 ms  late 0/119  cpu 0.31 ms
+
+      1458 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1469 ms  firmware 12.00  PS4 Pro mode: yes
+      1469 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1469 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1588 ms  update: starting 0.5.0 (if this is the last line, it crashed)
+
+       947 ms  RoStation probe 0.5.0  (this is not Roblox)
+       957 ms  firmware 12.00  PS4 Pro mode: yes
+       957 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+       957 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1276 ms  update: this is the delivered version, replaceable while running, 200 ms
+      1305 ms  GPU scene ready
+      1784 ms  running well
+      3285 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.27 ms
+      7760 ms  C library: 28 checks passed, 113 functions passed on
+      7828 ms  threads and locks: 13 checks passed
+      7877 ms  memory: 14 checks passed
+      7878 ms  Android code: open(/check/./a.txt) failed with 17
+      7879 ms  files: 21 checks passed
+      7879 ms  client library: reading
+      7964 ms  client library: 117 MiB, 594 imports, 191 not provided yet
+      7965 ms  client library: mapping (if this is the last line, it did not fit)
+      8079 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(166) MiB
+      8087 ms  client library: 133 MiB mapped, 598841 relocations, read 223 ms, load 115 ms; 191 of 594 functions missing, not started
+     10059 ms  fps 60.4  worst 16.7 ms  late 0/119  cpu 0.27 ms
+     25445 ms  C library: 28 checks passed, 113 functions passed on
+     25513 ms  threads and locks: 13 checks passed
+     25562 ms  memory: 14 checks passed
+     25563 ms  Android code: open(/check/./a.txt) failed with 17
+     25564 ms  files: 21 checks passed
+     25564 ms  client library: reading
+     25649 ms  client library: 117 MiB, 594 imports, 191 not provided yet
+     25650 ms  client library: mapping (if this is the last line, it did not fit)
+     25764 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(162) MiB
+     25772 ms  client library: 133 MiB mapped, 598841 relocations, read 224 ms, load 115 ms; 191 of 594 functions missing, not started
+     26145 ms  C library: 28 checks passed, 113 functions passed on
+     26213 ms  threads and locks: 13 checks passed
+     26262 ms  memory: 14 checks passed
+     26263 ms  Android code: open(/check/./a.txt) failed with 17
+     26264 ms  files: 21 checks passed
+     26264 ms  client library: reading
+     26349 ms  client library: 117 MiB, 594 imports, 191 not provided yet
+     26349 ms  client library: mapping (if this is the last line, it did not fit)
+     26463 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(162) MiB
+     26470 ms  client library: 133 MiB mapped, 598841 relocations, read 223 ms, load 114 ms; 191 of 594 functions missing, not started
+     26846 ms  C library: 28 checks passed, 113 functions passed on
+     26914 ms  threads and locks: 13 checks passed
+     26963 ms  memory: 14 checks passed
+     26964 ms  Android code: open(/check/./a.txt) failed with 17
+     26965 ms  files: 21 checks passed
+     26965 ms  client library: reading
+     27051 ms  client library: 117 MiB, 594 imports, 191 not provided yet
+     27051 ms  client library: mapping (if this is the last line, it did not fit)
+     27165 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(162) MiB
+     27173 ms  client library: 133 MiB mapped, 598841 relocations, read 223 ms, load 115 ms; 191 of 594 functions missing, not started
+     29145 ms  fps 60.4  worst 16.7 ms  late 0/119  cpu 0.27 ms
+     47163 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+     67183 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+     87203 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    107224 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    127244 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    147264 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    167284 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    187304 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    207325 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    227345 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    247365 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    267385 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    287405 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    307426 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    327446 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    347466 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    367486 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    387506 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    407527 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    427547 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    447567 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    467587 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    487607 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    507628 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.26 ms
+
+      1179 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1190 ms  firmware 12.00  PS4 Pro mode: yes
+      1190 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1190 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1307 ms  update: starting 0.6.0 (if this is the last line, it crashed)
+
+      1213 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1224 ms  firmware 12.00  PS4 Pro mode: yes
+      1224 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1224 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1343 ms  update: 0.6.0 did not start last time, ignored
+      1349 ms  GPU scene ready
+      3330 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.25 ms
+      3330 ms  running well
+     11771 ms  SQUARE: compiling shaders from text (if this is the last line, the compiler crashed)
+     12062 ms  shaders: compiled here in 290.4 ms
+     12108 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     12856 ms  TRIANGLE: Android test, fps 60.2  worst 16.7 ms  late 0/45  cpu 0.08 ms
+     12856 ms  exec test: mprotect(R+X), 16 KiB
+     12856 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     12857 ms  exec test passed
+     12857 ms  Android library mapped at 0x20036c000, 64 KiB
+     12857 ms  [android] hello-android: onCreate
+     12857 ms  [android] hello-android: rendering
+     15709 ms  [android] hello-android: stopped
+     15709 ms  Android test: sample ran for 2 s and stopped cleanly
+     15722 ms  exec test: mprotect(R+X), 65536 KiB
+     15723 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     15750 ms  exec test: mprotect(R+X), 131072 KiB
+     15751 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     15806 ms  exec test: mprotect(R+X), 262144 KiB
+     15809 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     15893 ms  exec test: mprotect(R+X), 393216 KiB
+     15898 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     15909 ms  code block: 384 MiB OK
+     15910 ms  fs:0x28 test (if this is the last line, the slot is not readable)
+     16310 ms  fs:0x28 main 0x0, thread 0x0
+     16310 ms  fs:0x28: readable, stable
+     18295 ms  fps 60.0  worst 16.7 ms  late 0/119  cpu 0.08 ms  (new shaders)
+
+      1339 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1350 ms  firmware 12.00  PS4 Pro mode: yes
+      1350 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1350 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1470 ms  update: starting 0.6.0 (if this is the last line, it crashed)
+
+      1214 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1224 ms  firmware 12.00  PS4 Pro mode: yes
+      1224 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1225 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1362 ms  update: starting 0.7.0 (if this is the last line, it crashed)
+
+      1201 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1212 ms  firmware 12.00  PS4 Pro mode: yes
+      1212 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1212 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1330 ms  update: 0.7.0 did not start last time, ignored
+      1356 ms  GPU scene ready
+      3337 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.25 ms
+      3338 ms  running well
+
+      1287 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1294 ms  firmware 12.00  PS4 Pro mode: yes
+      1294 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1294 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1412 ms  update: starting 0.7.1 (if this is the last line, it crashed)
+
+      1084 ms  RoStation probe 0.7.1  (this is not Roblox)
+      1094 ms  firmware 12.00  PS4 Pro mode: yes
+      1094 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1095 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1443 ms  update: this is the delivered version, replaceable while running, 230 ms
+      1462 ms  GPU scene ready
+      1942 ms  running well
+      3443 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.27 ms
+      4848 ms  C library: 28 checks passed, 125 functions passed on
+      4917 ms  threads and locks: 13 checks passed
+      4965 ms  memory: 14 checks passed
+      4991 ms  Android code: open(/check/./a.txt) failed with 17
+      4992 ms  files: 21 checks passed
+      4992 ms  library libkernel.sprx: 0x2001
+      4992 ms  waiting with poll
+
+      1314 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1325 ms  firmware 12.00  PS4 Pro mode: yes
+      1325 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1326 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1444 ms  update: starting 0.7.1 (if this is the last line, it crashed)
+
+       951 ms  RoStation probe 0.7.1  (this is not Roblox)
+       962 ms  firmware 12.00  PS4 Pro mode: yes
+       962 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+       962 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1354 ms  update: this is the delivered version, replaceable while running, 273 ms
+      1379 ms  GPU scene ready
+      1859 ms  running well
+      3360 ms  fps 60.1  worst 16.7 ms  late 0/119  cpu 0.27 ms
+     17708 ms  TRIANGLE: Android test, fps 59.9  worst 16.7 ms  late 0/20  cpu 0.27 ms
+     17708 ms  exec test: mprotect(R+X), 16 KiB
+     17709 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     17709 ms  exec test passed
+     17709 ms  Android library mapped at 0x20036c000, 64 KiB
+     17710 ms  [android] hello-android: onCreate
+     17988 ms  [android] hello-android: cube ready, shaders compiled from text
+     18022 ms  [android] hello-android: rendering
+     21512 ms  [android] hello-android: stopped
+     21512 ms  Android test: sample ran for 3 s and stopped cleanly
+     21525 ms  exec test: mprotect(R+X), 65536 KiB
+     21526 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     21553 ms  exec test: mprotect(R+X), 131072 KiB
+     21555 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     21609 ms  exec test: mprotect(R+X), 262144 KiB
+     21613 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     21697 ms  exec test: mprotect(R+X), 393216 KiB
+     21701 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     21713 ms  code block: 384 MiB OK
+     21713 ms  fs:0x28 test (if this is the last line, the slot is not readable)
+     22113 ms  fs:0x28 main 0x0, thread 0x0
+     22114 ms  fs:0x28: readable, stable
+     22663 ms  SQUARE: compiling shaders from text (if this is the last line, the compiler crashed)
+     22681 ms  shaders: compiled here in 17.3 ms
+     22728 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     24315 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     24732 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     25116 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     25516 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     25866 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     26250 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     26567 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     26884 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     27368 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     28556 ms  C library: 28 checks passed, 125 functions passed on
+     28625 ms  threads and locks: 13 checks passed
+     28673 ms  memory: 14 checks passed
+     28674 ms  Android code: open(/check/./a.txt) failed with 17
+     28675 ms  files: 21 checks passed
+     28675 ms  library libkernel.sprx: 0x2001
+     28675 ms  waiting with poll
+
+      1333 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1344 ms  firmware 12.00  PS4 Pro mode: yes
+      1344 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1344 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1463 ms  update: starting 0.7.2 (if this is the last line, it crashed)
+
+       957 ms  RoStation probe 0.7.2  (this is not Roblox)
+       968 ms  firmware 12.00  PS4 Pro mode: yes
+       968 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+       968 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1317 ms  update: this is the delivered version, replaceable while running, 228 ms
+      1345 ms  GPU scene ready
+      1825 ms  running well
+      3029 ms  C library: 28 checks passed, 125 functions passed on
+      3098 ms  threads and locks: 13 checks passed
+      3146 ms  memory: 14 checks passed
+      3147 ms  Android code: open(/check/./a.txt) failed with 17
+      3148 ms  files: 21 checks passed
+      3175 ms  text and system: 13 checks passed
+      3175 ms  client library: reading
+      3264 ms  client library: 117 MiB, 594 imports, 71 not provided yet
+      3264 ms  client library: mapping (if this is the last line, it did not fit)
+      3378 ms  client library: mapped at 0x287970000, page checksum 0xca20a, flexible free Ok(165) MiB
+      3378 ms  client library: program headers for the unwinder Ok(9)
+      3386 ms  network step: eventfd
+      3386 ms  network step: poll
+      3387 ms  library libkernel.sprx: 0x2001
+      3387 ms  system function poll: first use
+      3387 ms  waiting with poll
+      3387 ms  network step: timerfd
+      3388 ms  network step: epoll_ctl
+      3418 ms  network step: epoll_wait for a timer
+      3418 ms  system function socket: first use
+      3419 ms  system function setsockopt: first use
+      3419 ms  network step: socket
+      3419 ms  network step: IPv6 is refused
+      3419 ms  network step: bind, listen, getsockname
+      3419 ms  system function bind: first use
+      3420 ms  system function listen: first use
+      3420 ms  system function getsockname: first use
+      3420 ms  network step: accept without a caller
+      3420 ms  system function accept: first use
+      3421 ms  system function connect: first use
+      3421 ms  network step: connect
+      3421 ms  network step: epoll_wait for a caller
+      3421 ms  network step: accept4
+      3421 ms  network step: getsockopt SO_ERROR
+      3422 ms  system function getsockopt: first use
+      3422 ms  network step: sendto, recvfrom
+      3422 ms  system function sendto: first use
+      3422 ms  network step: edge-triggered epoll
+      3423 ms  system function recvfrom: first use
+      3522 ms  network step: select
+      3522 ms  network step: closed peer
+      3523 ms  network step: inet_pton, inet_ntop
+      3523 ms  network step: getaddrinfo of a number
+      3523 ms  network: 19 checks passed
+      3523 ms  library libSceNet.sprx: 0x16
+      3524 ms  system function sceNetInit: first use
+      3524 ms  system function sceNetPoolCreate: first use
+      3524 ms  system function sceNetResolverCreate: first use
+      3524 ms  system function sceNetResolverStartNtoa: first use
+      3607 ms  system function sceNetResolverDestroy: first use
+      3607 ms  system function sceNetPoolDestroy: first use
+      3607 ms  network: www.roblox.com is 128.116.21.3 (83 ms)
+      3688 ms  client library: 133 MiB mapped, 598841 relocations, read 254 ms, load 114 ms; 71 of 594 functions missing, not started
+      5661 ms  fps 60.3  worst 16.7 ms  late 0/119  cpu 0.27 ms
+      6145 ms  TRIANGLE: Android test, fps 59.9  worst 16.7 ms  late 0/29  cpu 0.28 ms
+      6146 ms  exec test: mprotect(R+X), 16 KiB
+      6146 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      6146 ms  exec test passed
+      6146 ms  Android library mapped at 0x20036c000, 64 KiB
+      6147 ms  [android] hello-android: onCreate
+      6438 ms  [android] hello-android: cube ready, shaders compiled from text
+      6473 ms  [android] hello-android: rendering
+      8831 ms  [android] hello-android: stopped
+      8832 ms  Android test: sample ran for 2 s and stopped cleanly
+      8845 ms  exec test: mprotect(R+X), 65536 KiB
+      8845 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      8873 ms  exec test: mprotect(R+X), 131072 KiB
+      8874 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      8929 ms  exec test: mprotect(R+X), 262144 KiB
+      8932 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      9017 ms  exec test: mprotect(R+X), 393216 KiB
+      9022 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      9033 ms  code block: 384 MiB OK
+      9034 ms  fs:0x28 test (if this is the last line, the slot is not readable)
+      9434 ms  fs:0x28 main 0x0, thread 0x0
+      9434 ms  fs:0x28: readable, stable
+     10883 ms  SQUARE: compiling shaders from text (if this is the last line, the compiler crashed)
+     10899 ms  shaders: compiled here in 15.7 ms
+     10947 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     13736 ms  fps 59.9  worst 16.7 ms  late 0/119  cpu 0.27 ms
+     31754 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+     51775 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+     71795 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+     91815 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    111835 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    131855 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    151876 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    171896 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    191916 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    211936 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    231956 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.28 ms
+    251977 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    271997 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    292017 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    312037 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    332057 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    352078 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    372098 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    392118 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    412138 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    432158 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    452179 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    472199 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    492219 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    512239 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    532259 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    552280 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    572300 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    592320 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    612340 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    632360 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    652380 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    672401 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    692421 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    712441 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    732461 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    752481 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    772502 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    792522 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+    812542 ms  fps 59.9  worst 16.7 ms  late 0/120  cpu 0.27 ms
+
+      1390 ms  RoStation probe 0.2.0  (this is not Roblox)
+      1401 ms  firmware 12.00  PS4 Pro mode: yes
+      1401 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+      1401 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1518 ms  update: starting 0.8.0 (if this is the last line, it crashed)
+
+       970 ms  RoStation probe 0.8.0  (this is not Roblox)
+       981 ms  firmware 12.00  PS4 Pro mode: yes
+       981 ms  direct memory 5120 MiB, flexible free Ok(421) MiB
+       981 ms  cpu sse4.1=1 sse4.2=1 popcnt=1 avx=1 f16c=1 bmi1=1 avx2=0 
+      1589 ms  update: this is the delivered version, replaceable while running, 491 ms
+      1638 ms  GPU scene ready
+      2118 ms  running well
+      3557 ms  Roblox code: library at 0x287970000, 2409 constructors, flexible free Ok(279) MiB
+      3557 ms  library libkernel.sprx: 0x2001
+      3557 ms  system function sigaction: first use
+      3558 ms  Roblox code: constructor 0 done
+      3562 ms  Android code: open(/proc/sys/vm/overcommit_memory) failed with 2
+      3562 ms  Android code: prctl 42 is not known here
+      3562 ms  Android code: prctl 41 is not known here
+      3772 ms  system function getpid: first use
+      3775 ms  Roblox code: constructor 500 done
+      3778 ms  Android code: open(/proc/self/auxv) failed with 2
+      3778 ms  Android code: open(/proc/cpuinfo) failed with 2
+      3790 ms  Roblox code: constructor 1000 done
+      3801 ms  Roblox code: constructor 1500 done
+      3815 ms  Roblox code: constructor 2000 done
+      3823 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu0/time_in_state) failed with 2
+      3823 ms  Android code: open(/sys/devices/system/cpu/cpu0/cpufreq/stats/time_in_state) failed with 2
+      3823 ms  Android code: open(/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq) failed with 2
+      3824 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu1/time_in_state) failed with 2
+      3824 ms  Android code: open(/sys/devices/system/cpu/cpu1/cpufreq/stats/time_in_state) failed with 2
+      3824 ms  Android code: open(/sys/devices/system/cpu/cpu1/cpufreq/cpuinfo_max_freq) failed with 2
+      3824 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu2/time_in_state) failed with 2
+      3825 ms  Android code: open(/sys/devices/system/cpu/cpu2/cpufreq/stats/time_in_state) failed with 2
+      3825 ms  Android code: open(/sys/devices/system/cpu/cpu2/cpufreq/cpuinfo_max_freq) failed with 2
+      3825 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu3/time_in_state) failed with 2
+      3825 ms  Android code: open(/sys/devices/system/cpu/cpu3/cpufreq/stats/time_in_state) failed with 2
+      3826 ms  Android code: open(/sys/devices/system/cpu/cpu3/cpufreq/cpuinfo_max_freq) failed with 2
+      3826 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu4/time_in_state) failed with 2
+      3826 ms  Android code: open(/sys/devices/system/cpu/cpu4/cpufreq/stats/time_in_state) failed with 2
+      3826 ms  Android code: open(/sys/devices/system/cpu/cpu4/cpufreq/cpuinfo_max_freq) failed with 2
+      3827 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu5/time_in_state) failed with 2
+      3827 ms  Android code: open(/sys/devices/system/cpu/cpu5/cpufreq/stats/time_in_state) failed with 2
+      3827 ms  Android code: open(/sys/devices/system/cpu/cpu5/cpufreq/cpuinfo_max_freq) failed with 2
+      3827 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu0/time_in_state) failed with 2
+      3828 ms  Android code: open(/sys/devices/system/cpu/cpu0/cpufreq/stats/time_in_state) failed with 2
+      3828 ms  Android code: open(/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq) failed with 2
+      3828 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu1/time_in_state) failed with 2
+      3828 ms  Android code: open(/sys/devices/system/cpu/cpu1/cpufreq/stats/time_in_state) failed with 2
+      3829 ms  Android code: open(/sys/devices/system/cpu/cpu1/cpufreq/cpuinfo_max_freq) failed with 2
+      3829 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu2/time_in_state) failed with 2
+      3829 ms  Android code: open(/sys/devices/system/cpu/cpu2/cpufreq/stats/time_in_state) failed with 2
+      3829 ms  Android code: open(/sys/devices/system/cpu/cpu2/cpufreq/cpuinfo_max_freq) failed with 2
+      3829 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu3/time_in_state) failed with 2
+      3830 ms  Android code: open(/sys/devices/system/cpu/cpu3/cpufreq/stats/time_in_state) failed with 2
+      3830 ms  Android code: open(/sys/devices/system/cpu/cpu3/cpufreq/cpuinfo_max_freq) failed with 2
+      3830 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu4/time_in_state) failed with 2
+      3830 ms  Android code: open(/sys/devices/system/cpu/cpu4/cpufreq/stats/time_in_state) failed with 2
+      3831 ms  Android code: open(/sys/devices/system/cpu/cpu4/cpufreq/cpuinfo_max_freq) failed with 2
+      3831 ms  Android code: open(/sys/devices/system/cpu/cpufreq/stats/cpu5/time_in_state) failed with 2
+      3831 ms  Android code: open(/sys/devices/system/cpu/cpu5/cpufreq/stats/time_in_state) failed with 2
+      3831 ms  Android code: open(/sys/devices/system/cpu/cpu5/cpufreq/cpuinfo_max_freq) failed with 2
+      3832 ms  Roblox code: all 2409 constructors ran in 274 ms, flexible free Ok(279) MiB; JNI_OnLoad is there, not called yet
+      5354 ms  fps 60.0  worst 16.7 ms  late 0/223  cpu 0.28 ms
+      7242 ms  C library: 28 checks passed, 125 functions passed on
+      7311 ms  threads and locks: 13 checks passed
+      7360 ms  memory: 14 checks passed
+      7361 ms  Android code: open(/check/./a.txt) failed with 17
+      7362 ms  files: 21 checks passed
+      7362 ms  system function poll: first use
+      7362 ms  waiting with poll
+      7367 ms  Android code: open(/data/app/assets/no/such/file) failed with 2
+      7368 ms  [android] asset no/such/file is not there
+      7368 ms  Android libraries: 8 checks passed
+      7394 ms  text and system: 13 checks passed
+      7395 ms  client library: reading
+      7479 ms  client library: 117 MiB, 594 imports, 0 not provided yet
+      7480 ms  client library: mapping (if this is the last line, it did not fit)
+      7593 ms  client library: mapped at 0x2d7570000, page checksum 0xca20a, flexible free Ok(24) MiB
+      7593 ms  client library: program headers for the unwinder Ok(9)
+      7601 ms  network step: eventfd
+      7601 ms  network step: poll
+      7602 ms  network step: timerfd
+      7602 ms  network step: epoll_ctl
+      7632 ms  network step: epoll_wait for a timer
+      7633 ms  system function socket: first use
+      7633 ms  system function setsockopt: first use
+      7633 ms  network step: socket
+      7633 ms  network step: IPv6 is refused
+      7633 ms  network step: bind, listen, getsockname
+      7634 ms  system function bind: first use
+      7634 ms  system function listen: first use
+      7634 ms  system function getsockname: first use
+      7634 ms  network step: accept without a caller
+      7635 ms  system function accept: first use
+      7635 ms  system function connect: first use
+      7635 ms  network step: connect
+      7635 ms  network step: epoll_wait for a caller
+      7636 ms  network step: accept4
+      7636 ms  network step: getsockopt SO_ERROR
+      7636 ms  system function getsockopt: first use
+      7636 ms  network step: sendto, recvfrom
+      7636 ms  system function sendto: first use
+      7637 ms  network step: edge-triggered epoll
+      7637 ms  system function recvfrom: first use
+      7736 ms  network step: select
+      7737 ms  network step: closed peer
+      7737 ms  network step: inet_pton, inet_ntop
+      7737 ms  network step: getaddrinfo of a number
+      7737 ms  network: 19 checks passed
+      7738 ms  library libSceNet.sprx: 0x16
+      7738 ms  system function sceNetInit: first use
+      7738 ms  system function sceNetPoolCreate: first use
+      7738 ms  system function sceNetResolverCreate: first use
+      7739 ms  system function sceNetResolverStartNtoa: first use
+      7908 ms  system function sceNetResolverDestroy: first use
+      7908 ms  system function sceNetPoolDestroy: first use
+      7908 ms  network: www.roblox.com is 128.116.5.3 (170 ms)
+      8273 ms  graphics step: clear
+      8305 ms  graphics step: stencil write
+      8306 ms  graphics step: stencil test
+      8317 ms  graphics step: stencil clear
+      8319 ms  graphics step: copy to a texture
+      8326 ms  graphics step: compressed texture
+      8330 ms  graphics step: offscreen surface
+      8332 ms  graphics: 10 checks passed
+      8333 ms  client library: 133 MiB mapped, 598841 relocations, read 256 ms, load 114 ms; 0 of 594 functions missing, not started
+      8907 ms  TRIANGLE: Android test, fps 61.0  worst 16.7 ms  late 0/35  cpu 0.26 ms
+      8908 ms  exec test: mprotect(R+X), 16 KiB
+      8908 ms  exec test: calling the pages (if this is the last line, execution was refused)
+      8908 ms  exec test passed
+      8908 ms  Android library mapped at 0x2003c0000, 64 KiB
+      8909 ms  [android] hello-android: onCreate
+      8923 ms  [android] hello-android: cube ready, shaders compiled from text
+      8960 ms  [android] hello-android: rendering
+     11910 ms  [android] hello-android: stopped
+     11911 ms  Android test: sample ran for 3 s and stopped cleanly
+     11924 ms  exec test: mprotect(R+X), 65536 KiB
+     11925 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     11952 ms  exec test: mprotect(R+X), 131072 KiB
+     11953 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     12007 ms  exec test: mprotect(R+X), 262144 KiB
+     12011 ms  exec test: calling the pages (if this is the last line, execution was refused)
+     12019 ms  code block: 256 MiB OK, 384 MiB: mmap 0x80020016
+     12019 ms  fs:0x28 test (if this is the last line, the slot is not readable)
+     12420 ms  fs:0x28 main 0x0, thread 0x0
+     12421 ms  fs:0x28: readable, stable
+     13445 ms  SQUARE: compiling shaders from text (if this is the last line, the compiler crashed)
+     13461 ms  shaders: compiled here in 15.7 ms
+     13508 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     14329 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     14713 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     15013 ms  drawing with the new shaders (if this is the last line, the GPU refused them)
+     17015 ms  fps 59.9  worst 16.7 ms  late 0/119  cpu 0.08 ms  (new shaders)

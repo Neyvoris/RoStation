@@ -61,7 +61,7 @@
 
 ## Лицензии
 
-Код проекта: GPL-3.0-or-later (`LICENSE`). `third_party/ps4gl_gnm`: MIT, с тремя отмеченными изменениями (`THIRD_PARTY.md`), взят из
+Код проекта: GPL-3.0-or-later (`LICENSE`). `third_party/android_java`: libjnivm (MIT) и классы Cordial (GPL-3.0). `third_party/ps4gl_gnm`: MIT, с тремя отмеченными изменениями (`THIRD_PARTY.md`), взят из
 [markabrazuk336-maker/PS4GL_GNM](https://github.com/markabrazuk336-maker/PS4GL_GNM), коммит в `UPSTREAM_COMMIT`.
 `native/mesa_stubs.c`: MIT, из vulkan-ps4 проекта PS4-OpenGNM.
 

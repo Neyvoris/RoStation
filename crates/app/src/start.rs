@@ -28,10 +28,27 @@ extern "C" {
 crate::late::late! { Kernel; "sigaction" fn k_sigaction(s: c_int, new: *const Action, old: *mut Action) -> c_int; }
 #[repr(C)] struct Action { handler: usize, flags: c_int, mask: [u32; 4] }
 
+// The Java side: third_party/android_java and native/java_glue.cpp.
+extern "C" {
+    fn rs_java_environment(files: *const core::ffi::c_char, version: *const core::ffi::c_char);
+    fn rs_exceptions_work() -> c_int;
+    fn cordial_jni_create_vm() -> *mut c_void;
+    fn cordial_jni_call_onload(f: usize, err: *mut core::ffi::c_char, n: usize) -> c_int;
+}
+/// Steps after the constructors.
+const JAVA: usize = 1 << 20;
+const ON_LOAD: usize = JAVA + 1;
+struct Place;
+impl core::fmt::Display for Place {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match STEP.load(Relaxed) { JAVA => f.write_str("the start of the Java side"), ON_LOAD => f.write_str("JNI_OnLoad"), n => write!(f, "constructor {n}") }
+    }
+}
+
 pub fn status() -> String {
     match STATE.load(SeqCst) {
         0 => "not started: press R1".into(),
-        1 => format!("constructor {} is running", STEP.load(Relaxed)),
+        1 => format!("{Place} is running"),
         _ => STATUS.with(|s| s.clone()),
     }
 }
@@ -42,7 +59,7 @@ fn end(state: u32, s: String) { log(&format!("Roblox code: {s}")); STATUS.with(|
 /// Says where the previous run died, when even the handler below had no chance to.
 pub fn report_last() {
     let Some(b) = orbis::read_file::<64>(PROGRESS) else { return };
-    log(&format!("Roblox code: the previous run ended inside constructor {}", String::from_utf8_lossy(&b).trim()));
+    log(&format!("Roblox code: the previous run ended inside {}", String::from_utf8_lossy(&b).trim()));
     orbis::remove_file(PROGRESS);
 }
 
@@ -59,8 +76,8 @@ unsafe extern "C" fn fault(s: c_int, info: *const u8, context: *const u64) {
     let mut l = Line { b: [0; 1024], n: 0 };
     let _ = write!(l, "{:>10} ms  Roblox code: signal {s} at {ip:#x}", orbis::now_us() / 1000);
     if let Some(o) = inside(ip) { let _ = write!(l, " (libroblox+{o:#x})"); }
-    let _ = write!(l, ", address {:#x}, constructor {}\n    rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rbp {:#x} rsp {sp:#x}\n    r8 {:#x} r9 {:#x} r10 {:#x} r11 {:#x} r12 {:#x} r13 {:#x} r14 {:#x} r15 {:#x}\n    called from",
-        info.add(24).cast::<u64>().read(), STEP.load(Relaxed), r(7), r(8), r(4), r(3), r(2), r(1), r(9), r(5), r(6), r(10), r(11), r(12), r(13), r(14), r(15));
+    let _ = write!(l, ", address {:#x}, {}\n    rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rbp {:#x} rsp {sp:#x}\n    r8 {:#x} r9 {:#x} r10 {:#x} r11 {:#x} r12 {:#x} r13 {:#x} r14 {:#x} r15 {:#x}\n    called from",
+        info.add(24).cast::<u64>().read(), Place, r(7), r(8), r(4), r(3), r(2), r(1), r(9), r(5), r(6), r(10), r(11), r(12), r(13), r(14), r(15));
     // Not a real stack walk: words on the stack that point into the library.
     if sp % 8 == 0 && sp > 0x10000 {
         let mut n = 0;
@@ -75,7 +92,7 @@ unsafe extern "C" fn fault(s: c_int, info: *const u8, context: *const u64) {
         return
     }
     orbis::remove_file(PROGRESS);
-    STATUS.with(|t| { t.clear(); let _ = write!(t, "stopped by signal {s} in constructor {}, see the log", STEP.load(Relaxed)); });
+    STATUS.with(|t| { t.clear(); let _ = write!(t, "stopped by signal {s} in {Place}, see the log"); });
     STATE.store(3, SeqCst);
     loop { orbis::sleep_us(1_000_000) }
 }
@@ -83,6 +100,13 @@ unsafe extern "C" fn fault(s: c_int, info: *const u8, context: *const u64) {
 extern "C" fn run(_: *mut u8) -> *mut u8 {
     if let Err(e) = unsafe { work() } { end(3, e) }
     ptr::null_mut()
+}
+/// A line of a fixed length, so that a shorter one leaves nothing of the previous.
+unsafe fn progress(fd: c_int, at: usize) {
+    let mut l = Line { b: [0; 1024], n: 0 };
+    let _ = write!(l, "{} at libroblox+{at:#010x}          \n", Place);
+    sceKernelLseek(fd, 0, 0);
+    sceKernelWrite(fd, l.b.as_ptr().cast(), l.n);
 }
 unsafe fn work() -> Result<(), String> {
     let (file, n, len) = orbis::map_file(c"/data/rostation/client/libroblox.so")?;
@@ -106,20 +130,38 @@ unsafe fn work() -> Result<(), String> {
     for (i, f) in list.iter().enumerate() {
         STEP.store(i, SeqCst);
         if fd >= 0 {
-            let mut l = Line { b: [0; 1024], n: 0 };
-            let _ = write!(l, "{i:>5} at libroblox+{:#010x}\n", f - lib.base as usize);
-            sceKernelLseek(fd, 0, 0);
-            sceKernelWrite(fd, l.b.as_ptr().cast(), l.n);
+            progress(fd, f - lib.base as usize);
         }
         core::mem::transmute::<usize, extern "C" fn(c_int, usize, usize)>(*f)(0, 0, 0);
         if i % 500 == 0 { log(&format!("Roblox code: constructor {i} done")) }
     }
+    let ran = format!("all {} constructors ran in {} ms", list.len(), (orbis::now_us() - t) / 1000);
+    log(&format!("Roblox code: {ran}, flexible free {:?} MiB", orbis::flexible_memory().map(|n| n >> 20)));
+    let r = java(&lib, fd);
     if fd >= 0 { sceKernelClose(fd); }
     orbis::remove_file(PROGRESS);
-    let entry = lib.symbol("JNI_OnLoad").is_some();
-    end(2, format!("all {} constructors ran in {} ms, flexible free {:?} MiB; JNI_OnLoad {}", list.len(), (orbis::now_us() - t) / 1000, orbis::flexible_memory().map(|n| n >> 20), if entry { "is there, not called yet" } else { "not found" }));
+    match r { Ok(s) => end(2, format!("{ran}; {s}")), Err(e) => end(3, format!("{ran}; {e}")) }
     core::mem::forget(lib);
     Ok(())
+}
+
+/// Android's `System.loadLibrary` ends with this call.
+unsafe fn java(lib: &android_loader::Library, fd: c_int) -> Result<String, String> {
+    let f = lib.symbol("JNI_OnLoad").ok_or("JNI_OnLoad not found")?;
+    STEP.store(JAVA, SeqCst);
+    if fd >= 0 { progress(fd, 0) }
+    // A crash here would mean that the console does not find the tables for C++ exceptions.
+    log(&format!("Roblox code: C++ exceptions {}", if rs_exceptions_work() == 1 { "work" } else { "do not work" }));
+    rs_java_environment(c"/data/data/com.roblox.client/files".as_ptr(), c"".as_ptr());
+    if cordial_jni_create_vm().is_null() { return Err("the Java side did not start".into()) }
+    log("Roblox code: the Java side is up, calling JNI_OnLoad");
+    STEP.store(ON_LOAD, SeqCst);
+    if fd >= 0 { progress(fd, f as usize - lib.base as usize) }
+    let (t, mut e) = (orbis::now_us(), [0u8; 256]);
+    let v = cordial_jni_call_onload(f as usize, e.as_mut_ptr().cast(), e.len());
+    let ms = (orbis::now_us() - t) / 1000;
+    if v < 0 { let n = e.iter().position(|c| *c == 0).unwrap_or(0); return Err(format!("JNI_OnLoad failed with {v}: {}", String::from_utf8_lossy(&e[..n]))) }
+    Ok(format!("JNI_OnLoad returned JNI {}.{} in {ms} ms", v >> 16, v & 0xffff))
 }
 
 /// Starts once; the library cannot be started a second time in one process.
