@@ -1,5 +1,5 @@
 diff --git a/libpsbc/psbc_compile.c b/libpsbc/psbc_compile.c
-index 1b011b5..ca3c9d1 100644
+index 1b011b5..5c39979 100644
 --- a/libpsbc/psbc_compile.c
 +++ b/libpsbc/psbc_compile.c
 @@ -1132,7 +1132,7 @@ PsbcResult psbc_compile_shader(
@@ -11,8 +11,12 @@ index 1b011b5..ca3c9d1 100644
      /* descriptor sizes used by the layout above */
      compiler_info.sampled_image_desc_size = 32;
      compiler_info.combined_image_sampler_desc_size = 48;
-@@ -1219,6 +1219,7 @@ PsbcResult psbc_compile_shader(
-     gfx_state.ps.epilog.spi_shader_col_format = V_028714_SPI_SHADER_FP16_ABGR;
+@@ -1216,9 +1216,10 @@ PsbcResult psbc_compile_shader(
+     }
+ 
+     struct radv_graphics_state_key gfx_state = {0};
+-    gfx_state.ps.epilog.spi_shader_col_format = V_028714_SPI_SHADER_FP16_ABGR;
++    gfx_state.ps.epilog.spi_shader_col_format = 0x44444444;
      gfx_state.ps.epilog.color_is_int8 = 0xff;
      gfx_state.ps.has_epilog = false;
 +    gfx_state.vs.has_prolog = opts->vertex_prolog && mesa_stage == MESA_SHADER_VERTEX;

@@ -145,16 +145,16 @@ unsafe fn work() -> Result<(), String> {
     let r = java(&lib, fd, &version);
     if fd >= 0 { sceKernelClose(fd); }
     orbis::remove_file(PROGRESS);
-    match r { Ok(s) => end(2, format!("{ran}; {s}")), Err(e) => end(3, format!("{ran}; {e}")) }
+    let mut launch = match r { Ok((s, l)) => { end(2, format!("{ran}; {s}")); Some(l) } Err(e) => { end(3, format!("{ran}; {e}")); None } };
     let mut pad = crate::pad::Pad::new(&lib);
     core::mem::forget(lib);
     // From here on this thread is the main thread of the Android application.
-    if STATE.load(SeqCst) == 2 { for n in 0u32.. { client::pump(8); pad.step(); if n % 250 == 0 { client::proc_files() } } }
+    if STATE.load(SeqCst) == 2 { for n in 0u32.. { client::pump(8); pad.step(); if let Some(l) = &mut launch { l.step(client::CONTENT, client::W, client::H) } if n % 250 == 0 { client::proc_files() } } }
     Ok(())
 }
 
 /// Android's `System.loadLibrary` ends with this call.
-unsafe fn java(lib: &android_loader::Library, fd: c_int, version: &core::ffi::CStr) -> Result<String, String> {
+unsafe fn java(lib: &android_loader::Library, fd: c_int, version: &core::ffi::CStr) -> Result<(String, crate::launch::Launch), String> {
     let f = lib.symbol("JNI_OnLoad").ok_or("JNI_OnLoad not found")?;
     STEP.store(JAVA, SeqCst);
     if fd >= 0 { progress(fd, 0) }
@@ -173,8 +173,8 @@ unsafe fn java(lib: &android_loader::Library, fd: c_int, version: &core::ffi::CS
     log(&format!("Roblox code: {text}"));
     STEP.store(CLIENT, SeqCst);
     if fd >= 0 { progress(fd, 0) }
-    let s = client::start(lib, version, true)?;
-    Ok(format!("{text}; {s}"))
+    let (s, launch) = client::start(lib, version, true)?;
+    Ok((format!("{text}; {s}"), launch))
 }
 
 /// Starts once; the library cannot be started a second time in one process.

@@ -116,3 +116,20 @@
 - Sockets answer F_GETFL and F_SETFL through the PS4's own option SO_NBIO, so the client connects again.
 - Threads of the client share the cores in turns, the log is written by a thread of its own, and R1 also makes one connection step by step for the log.
 - Not run on the console yet.
+
+## 0.11.1 on the PS4 Pro and 0.11.2, 31.12.2026
+
+0.11.1 on the console:
+
+- Connections work: TLS to Roblox's servers, answers within 110 ms.
+- Without the settings document Roblox asked the Java side for a login screen (`ACTION_LOG_IN`) and waited for ever.
+  With the public document for `GoogleAndroidApp` it showed its landing screen, signed in with a code from a phone, and showed Home and a game page. The controller works. Up to 60 frames a second.
+- With the shaders kept from the first start, `StartAppWithParams` took 8 s instead of 27 s.
+- Play did nothing: nobody listened to `Game.launch`.
+- Graphics checks: 12 of 15 passed. Cube map level 1, several colour targets and `gl_InstanceID` failed.
+
+0.11.2, checked in the emulator only (no GPU there):
+
+- The console fetches the settings document itself (not run in the emulator).
+- `Game.launch` starts the game: the client logs `launchUGCGame` and stops without a network because it lacks its in-game patch.
+- A large block of memory may consist of several parts, ETC2 textures are unpacked, the three failed graphics checks have fixes. The GPU has to confirm them.

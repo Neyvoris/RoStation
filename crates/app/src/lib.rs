@@ -11,6 +11,7 @@ mod pad;
 mod gl;
 #[cfg_attr(feature = "no-gpu-selftest", allow(dead_code))]
 mod late;
+mod launch;
 mod memory;
 mod net;
 mod orbis;

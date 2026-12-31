@@ -837,7 +837,7 @@ static bool TexAlloc( Texture *t, int w, int h, int layers = 1, int deep = 1, in
 		if ( t->depth ) r = ( r + 7 ) & ~7;
 		while ( (size_t)p * r * t->bpe % 256 ) p += pitchStep;
 		mipPitch[l] = p; mipSlice[l] = (size_t)p * r * t->bpe; mipOff[l] = off;
-		off += mipSlice[l] * ( t->kind == TEX_3D ? d : layers );
+		off += mipSlice[l] * ( t->kind == TEX_3D ? d : pad ? NextPow2( layers ) : layers );	// видеокарта считает и слои степенью двойки
 	}
 	// запас по 8 строк: цель рендера считает строки восьмёрками
 	size_t bytes = off + (size_t)mipPitch[0] * 8 * t->bpe;
@@ -1700,8 +1700,9 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	// рисуем
 	Uc( 0xC242, PrimType( mode ) );								// VGT_PRIMITIVE_TYPE
 	Ctx( 0xA100, 0xFFFFFFFFu ); Ctx( 0xA101, 0 );				// VGT_MAX/MIN_VTX_INDX
+	Ctx( 0xA2A8, 1 );											// VGT_INSTANCE_STEP_RATE_0: шейдер берёт номер копии из v1 = номер / шаг
 	Ctx( 0xA102, emu ? 0u : seqFirst >= 0 ? (uint32_t)seqFirst : (uint32_t)first );	// VGT_INDX_OFFSET
-	*s_cmd++ = Pkt3( 0x2F, 1 ); *s_cmd++ = (uint32_t)instances;	// NUM_INSTANCES; номер копии шейдер получает в v3
+	*s_cmd++ = Pkt3( 0x2F, 1 ); *s_cmd++ = (uint32_t)instances;	// NUM_INSTANCES
 	*s_cmd++ = Pkt3( 0x2D, 2 ); *s_cmd++ = (uint32_t)count; *s_cmd++ = 2;	// DRAW_INDEX_AUTO
 	if ( s_drawFbo == 0 ) s_frameDrawsFb0++;
 }
@@ -1952,7 +1953,9 @@ static std::pair<uint64_t, uint64_t> ShaderKey( const std::string &src, bool ver
 	uint64_t a = 14695981039346656037ull, b = 0x9E3779B97F4A7C15ull;
 	auto add = [&]( const char *p, size_t n ) { for ( size_t i = 0; i < n; i++ ) { a = ( a ^ (uint8_t)p[i] ) * 1099511628211ull; b = ( b ^ (uint8_t)p[i] ) * 0xD6E8FEB86659FD93ull; b ^= b >> 29; } };
 	const uint32_t head[2] = { vertex ? 1u : 0u, hi };
-	add( (const char *)head, 8 ); add( RS_COMPILER_VERSION, strlen( RS_COMPILER_VERSION ) ); add( src.data(), src.size() );
+	add( (const char *)head, 8 ); add( RS_COMPILER_VERSION, strlen( RS_COMPILER_VERSION ) );
+	// 0.11.2 исправила только шейдеры с несколькими цветами: остальные из сохранённых годятся
+	if ( !vertex && ( src.find( "location = 1) out" ) != src.npos || src.find( "location=1) out" ) != src.npos ) ) add( "mrt", 3 ); add( src.data(), src.size() );
 	return { a, b };
 }
 static void CacheRead()
@@ -2238,8 +2241,16 @@ static void DecodeColorBlock( const uint8_t *b, uint8_t out[16][4], bool bc1 )
 	uint32_t bits = (uint32_t)b[4] | ( (uint32_t)b[5] << 8 ) | ( (uint32_t)b[6] << 16 ) | ( (uint32_t)b[7] << 24 );
 	for ( int i = 0; i < 16; i++ ) memcpy( out[i], pal[( bits >> ( 2 * i ) ) & 3], 4 );
 }
+// ETC2: на PS4 нет таких текстур, поэтому тоже распаковываем (third_party/etcdec)
+#define ETCDEC_STATIC
+#define ETCDEC_IMPLEMENTATION
+#include "../../etcdec/etcdec.h"
+static int BlockBytes( int kind ) { return kind == 1 || kind == 4 || kind == 5 ? 8 : 16; }
 static void DecodeBlock( int kind, const uint8_t *b, uint8_t out[16][4] )
 {
+	if ( kind == 4 ) { etcdec_etc_rgb( b, out, 16 ); return; }
+	if ( kind == 5 ) { etcdec_etc_rgb_a1( b, out, 16 ); return; }
+	if ( kind == 6 ) { etcdec_eac_rgba( b, out, 16 ); return; }
 	if ( kind == 1 ) { DecodeColorBlock( b, out, true ); return; }
 	DecodeColorBlock( b + 8, out, false );
 	if ( kind == 2 )
@@ -2256,7 +2267,8 @@ static void DecodeBlock( int kind, const uint8_t *b, uint8_t out[16][4] )
 	for ( int i = 0; i < 16; i++ ) out[i][3] = a[( bits >> ( 3 * i ) ) & 7];
 }
 static int CompressedKind( GLenum ifmt );
-static size_t CompressedBytes( GLenum ifmt, int w, int h ) { return (size_t)( ( w + 3 ) / 4 ) * ( ( h + 3 ) / 4 ) * ( CompressedKind( ifmt ) == 1 ? 8 : 16 ); }
+static GLenum Unpacked( GLenum c ) { return ( c >= 0x8C4C && c <= 0x8C4F ) || c == 0x9275 || c == 0x9277 || c == 0x9279 ? 0x8C43 : 0x8058; }	// sRGB или обычный RGBA8
+static size_t CompressedBytes( GLenum ifmt, int w, int h ) { return (size_t)( ( w + 3 ) / 4 ) * ( ( h + 3 ) / 4 ) * BlockBytes( CompressedKind( ifmt ) ); }
 // цепочка уровней для изменяемой текстуры, у которой её ещё нет; уровень 0 сохраняется
 static bool TexGrow( Texture *t )
 {
@@ -2279,6 +2291,9 @@ static int CompressedKind( GLenum ifmt )
 	case 0x83F0: case 0x83F1: case 0x8C4C: case 0x8C4D: return 1;		// DXT1
 	case 0x83F2: case 0x8C4E: return 2;									// DXT3
 	case 0x83F3: case 0x8C4F: return 3;									// DXT5
+	case 0x8D64: case 0x9274: case 0x9275: return 4;					// ETC1, RGB8_ETC2
+	case 0x9276: case 0x9277: return 5;									// RGB8_PUNCHTHROUGH_ALPHA1_ETC2
+	case 0x9278: case 0x9279: return 6;									// RGBA8_ETC2_EAC
 	}
 	static int s_said;
 	if ( s_said++ < 5 ) ps4glLog( "ps4gl: compressed format %x is not supported", ifmt );
@@ -2291,7 +2306,7 @@ static void DecodeInto( Texture *t, int kind, int x0, int y0, int w, int h, cons
 	if ( slice < 0 || slice >= t->Slices( level ) ) return;
 	uint8_t *dstBase = (uint8_t *)t->mem + t->At( level, slice );
 	int dPitch = t->mipPitch[level], dW = t->mipW[level], dH = t->mipH[level];
-	int bw = ( w + 3 ) / 4, bh = ( h + 3 ) / 4, bb = kind == 1 ? 8 : 16;
+	int bw = ( w + 3 ) / 4, bh = ( h + 3 ) / 4, bb = BlockBytes( kind );
 	std::vector<uint8_t> rows( (size_t)bw * 4 * 4 * 4 );
 	for ( int by = 0; by < bh; by++ )
 	{
@@ -2329,7 +2344,7 @@ static void CompressedLevel( GLenum target, GLint level, GLenum ifmt, GLsizei w,
 	Texture *t = BoundTex( target );
 	if ( !kind ) { GlError( GL_INVALID_ENUM ); return; }
 	if ( !t || level < 0 || w <= 0 || h <= 0 ) return;
-	if ( level == 0 ) TexSizedFormat( t, ifmt >= 0x8C4C && ifmt <= 0x8C4F ? 0x8C43 : 0x8058 );
+	if ( level == 0 ) TexSizedFormat( t, Unpacked( ifmt ) );
 	if ( !TexLevel( t, level, w, h, k == TEX_CUBE ? 6 : k == TEX_ARRAY ? d : 1, k == TEX_3D ? d : 1 ) ) return;
 	const uint8_t *src = UnpackSource( data );
 	if ( !src ) return;
@@ -2348,7 +2363,7 @@ void glCompressedTexSubImage2D( GLenum target, GLint level, GLint x, GLint y, GL
 	if ( !kind ) { GlError( GL_INVALID_ENUM ); return; }
 	Texture *t = BoundTex( target );
 	if ( !t || !t->mem || t->dfmt != 10 || t->block != 1 || t->depth ) { GlError( GL_INVALID_OPERATION ); return; }
-	if ( level < 0 || x < 0 || y < 0 || w < 0 || h < 0 || size != ( w + 3 ) / 4 * ( ( h + 3 ) / 4 ) * ( kind == 1 ? 8 : 16 ) ) { GlError( GL_INVALID_VALUE ); return; }
+	if ( level < 0 || x < 0 || y < 0 || w < 0 || h < 0 || size != ( w + 3 ) / 4 * ( ( h + 3 ) / 4 ) * BlockBytes( kind ) ) { GlError( GL_INVALID_VALUE ); return; }
 	if ( level >= t->levels ) return;								// таких мелких уровней здесь нет
 	const int lw = t->mipW[level], lh = t->mipH[level];
 	if ( x + w > lw || y + h > lh ) { GlError( GL_INVALID_VALUE ); return; }
@@ -2650,8 +2665,8 @@ void glGetIntegerv( GLenum pname, GLint *v )
 	case GL_SUBPIXEL_BITS: *v = 8; return;
 	case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: case GL_ALPHA_BITS: case GL_STENCIL_BITS: *v = 8; return;
 	case GL_DEPTH_BITS: *v = 32; return;
-	case GL_NUM_COMPRESSED_TEXTURE_FORMATS: *v = 8; return;
-	case GL_COMPRESSED_TEXTURE_FORMATS: { static const GLint f[8] = { 0x83F0, 0x83F1, 0x83F2, 0x83F3, 0x8C4C, 0x8C4D, 0x8C4E, 0x8C4F }; memcpy( v, f, sizeof( f ) ); return; }
+	case GL_NUM_COMPRESSED_TEXTURE_FORMATS: *v = 14; return;
+	case GL_COMPRESSED_TEXTURE_FORMATS: { static const GLint f[14] = { 0x83F0, 0x83F1, 0x83F2, 0x83F3, 0x8C4C, 0x8C4D, 0x8C4E, 0x8C4F, 0x9274, 0x9275, 0x9276, 0x9277, 0x9278, 0x9279 }; memcpy( v, f, sizeof( f ) ); return; }
 	case GL_MAX_TEXTURE_SIZE: case GL_MAX_RENDERBUFFER_SIZE: case GL_MAX_CUBE_MAP_TEXTURE_SIZE: *v = 8192; return;
 	case GL_MAX_3D_TEXTURE_SIZE_: *v = 2048; return;
 	case GL_MAX_ARRAY_TEXTURE_LAYERS_: *v = 256; return;
@@ -2952,8 +2967,8 @@ static void Storage( GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsi
 	if ( levels < 1 || w < 1 || h < 1 || d < 1 || w > 8192 || h > 8192 || d > 2048 ) { GlError( GL_INVALID_VALUE ); return; }
 	Texture *t = BoundTex( target );
 	if ( !t || t->fixedSize ) { GlError( GL_INVALID_OPERATION ); return; }
-	const bool dxt = ( ifmt >= 0x83F0 && ifmt <= 0x83F3 ) || ( ifmt >= 0x8C4C && ifmt <= 0x8C4F );
-	if ( !TexSizedFormat( t, dxt ? ( ifmt >= 0x8C4C ? 0x8C43 : 0x8058 ) : ifmt == 0x93A1 ? 0x8058 : ifmt ) )
+	const bool packed = ( ifmt >= 0x83F0 && ifmt <= 0x83F3 ) || ( ifmt >= 0x8C4C && ifmt <= 0x8C4F ) || ( ifmt >= 0x9274 && ifmt <= 0x9279 ) || ifmt == 0x8D64;
+	if ( !TexSizedFormat( t, packed ? Unpacked( ifmt ) : ifmt == 0x93A1 ? 0x8058 : ifmt ) )
 	{
 		static int s_said;
 		if ( s_said++ < 5 ) ps4glLog( "ps4gl: glTexStorage: format %x is not supported", ifmt );

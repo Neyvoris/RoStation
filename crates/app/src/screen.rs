@@ -66,11 +66,11 @@ pub fn give(mut input: impl FnMut()) {
         if pictures < 6 && FRAMES.load(SeqCst) > 2 && now - t0 > [3, 8, 15, 30, 60, 120][pictures] * 1_000_000 { pictures += 1; WANTED.store(pictures as u32, SeqCst) }
         if now - last < 5_000_000 { continue }
         let n = FRAMES.load(SeqCst);
-        if now - t0 < 130_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }
+        if now - t0 < 600_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }
         let mut r = [0 as core::ffi::c_char; 200];
         unsafe { gl::ps4glReport(r.as_mut_ptr(), 200) }
         let r = unsafe { core::ffi::CStr::from_ptr(r.as_ptr()) }.to_string_lossy();
-        if now - t0 < 130_000_000 { log(&format!("screen: {r}")) }
+        if now - t0 < 600_000_000 { log(&format!("screen: {r}; {}", crate::memory::memory_left())) }
         (last, seen) = (now, n);
     }
     log("screen: Roblox stopped, the scene is back");

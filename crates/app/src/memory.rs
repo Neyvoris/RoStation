@@ -74,8 +74,21 @@ unsafe fn reserve(at: usize, n: usize) -> Result<usize, c_int> {
     check(sceKernelReserveVirtualRange(&mut p, n, if at != 0 { FIXED } else { 0 }, PAGE))?;
     Ok(p as usize)
 }
-/// Zeroed read-write memory, at `at` unless that is 0.
+/// Zeroed read-write memory, at `at` unless that is 0. One block of the console's memory when there is one,
+/// otherwise several: Roblox asked for 160 MiB at once and there was no block of that size (0.11.1).
 unsafe fn commit(at: usize, n: usize) -> Result<usize, c_int> {
+    match commit_whole(at, n) { Err(ENOMEM) if n >= 1 << 20 => {} r => return r }
+    let p = if at == 0 { reserve(0, n)? } else { at };
+    let half = (n / 2 + PAGE - 1) & !(PAGE - 1);
+    if let Err(e) = commit(p, half).and_then(|_| commit(p + half, n - half)) {
+        // The caller's own range stays reserved; the one taken here goes away.
+        let _ = drop_range(p, n);
+        if at != 0 { let _ = reserve(at, n); }
+        return Err(e);
+    }
+    Ok(p)
+}
+unsafe fn commit_whole(at: usize, n: usize) -> Result<usize, c_int> {
     let (mut phys, big) = (0, 2 << 20);
     let mut align = if n >= big && at % big == 0 { big } else { PAGE };
     if sceKernelAllocateMainDirectMemory(n, align, 0, &mut phys) < 0 {
@@ -146,7 +159,7 @@ unsafe extern "C" fn msync(a: usize, n: usize, _f: c_int) -> c_int { write_back(
 fn say(what: &str, a: usize, n: usize, prot: c_int, e: c_int) { orbis::log(&format!("Android code: {what}({a:#x}, {n:#x}, protection {prot}) failed with {e}")) }
 
 unsafe extern "C" fn mmap(a: usize, n: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> isize {
-    match map(a, n, prot, flags, fd, off) { Ok(p) => p as isize, Err(e) => { say("mmap", a, n, prot, e); fail(e) as isize } }
+    match map(a, n, prot, flags, fd, off) { Ok(p) => p as isize, Err(e) => { say("mmap", a, n, prot, e); if e == ENOMEM { orbis::log(&memory_left()) } fail(e) as isize } }
 }
 unsafe extern "C" fn munmap(a: usize, n: usize) -> c_int {
     if a % PAGE != 0 { say("munmap", a, n, 0, EINVAL); return fail(EINVAL) }
@@ -194,6 +207,17 @@ extern "C" fn nothing_to_do(_a: usize, _n: usize, _f: c_int) -> c_int { 0 }
 pub fn free_memory() -> usize {
     let (mut at, mut n) = (0, 0);
     if unsafe { sceKernelAvailableDirectMemorySize(0, orbis::direct_memory(), PAGE, &mut at, &mut n) } < 0 { 0 } else { n }
+}
+/// All of the free direct memory: the largest block and what lies on both sides of it.
+fn free_between(from: usize, to: usize, left: &mut u32) -> usize {
+    let (mut at, mut n) = (0, 0);
+    if from >= to || *left == 0 || unsafe { sceKernelAvailableDirectMemorySize(from, to, PAGE, &mut at, &mut n) } < 0 || n == 0 { return 0 }
+    *left -= 1;
+    n + free_between(from, at, left) + free_between(at + n, to, left)
+}
+pub fn memory_left() -> String {
+    let all = free_between(0, orbis::direct_memory(), &mut 200);
+    format!("memory: {} MiB free, the largest block {} MiB", all >> 20, free_memory() >> 20)
 }
 /// Android's numbers for the names. Six cores belong to the application.
 extern "C" fn sysconf(what: c_int) -> c_long {

@@ -35,13 +35,13 @@ const FILES: &CStr = c"/data/data/com.roblox.client/files";
 const CACHE: &CStr = c"/data/data/com.roblox.client/cache";
 const EXTERNAL: &CStr = c"/sdcard/Android/data/com.roblox.client/files";
 /// Where the `assets/content` folder of the APK lies.
-const CONTENT: &CStr = c"/data/app/assets/content";
+pub const CONTENT: &CStr = c"/data/app/assets/content";
 const GL: &str = "Java_com_roblox_engine_jni_NativeGLInterface_";
 const SET: &str = "Java_com_roblox_engine_jni_NativeSettingsInterface_";
 const SET_CLASS: &CStr = c"com/roblox/engine/jni/NativeSettingsInterface";
 const GL_CLASS: &CStr = c"com/roblox/engine/jni/NativeGLInterface";
-const W: c_int = 1920;
-const H: c_int = 1080;
+pub const W: c_int = 1920;
+pub const H: c_int = 1080;
 
 static STEP: Locked<String> = Locked::new(String::new());
 pub fn step_name() -> String { STEP.with(|s| s.clone()) }
@@ -117,7 +117,7 @@ pub fn version(file: &[u8]) -> CString {
 }
 
 /// Everything up to the call that hands over the window. `surface` makes that call too.
-pub unsafe fn start(lib: &Library, version: &CStr, surface: bool) -> Result<String, String> {
+pub unsafe fn start(lib: &Library, version: &CStr, surface: bool) -> Result<(String, crate::launch::Launch), String> {
     let mut c = Calls { lib, failed: 0, done: 0 };
     folders();
     for f in ["proc", "proc/self"] { make(f) }
@@ -176,6 +176,9 @@ pub unsafe fn start(lib: &Library, version: &CStr, surface: bool) -> Result<Stri
     for s in ["nativeGameGlobalInit", "nativeUpdateAdapterInit"] { c.call(&format!("{GL}{s}"), |f, e, n| cordial_appbridge_call_bare(f, e, n)); }
 
     c.call(&format!("{GL}nativeAppBridgeV2InitWithParams"), |f, e, n| cordial_appbridge_init(f, CONTENT.as_ptr(), W, H, e, n));
+    // As in `ActivityNativeMain`: the listener is there before the menu starts.
+    if !crate::launch::check() { log("game: the reader of the Play message is broken") }
+    let launch = crate::launch::Launch::new(lib);
     c.call(&format!("{GL}nativeAppBridgeStartLuaAppDM"), |f, e, n| cordial_appbridge_call_bare(f, e, n));
     c.call(&format!("{GL}setTaskSchedulerBackgroundMode"), |f, e, n| cordial_call_static_bool_string(f, GL_CLASS.as_ptr(), 0, c"ASMA.start".as_ptr(), e, n));
     if surface {
@@ -184,7 +187,7 @@ pub unsafe fn start(lib: &Library, version: &CStr, surface: bool) -> Result<Stri
     pump(250);
     c.call(&format!("{GL}nativePostClientSettingsLoadedInitialization3"), |f, e, n| cordial_post_client_settings_loaded(f, e, n));
     STEP.with(|s| *s = "the message loop".into());
-    Ok(format!("{} calls answered, {} failed", c.done, c.failed))
+    Ok((format!("{} calls answered, {} failed", c.done, c.failed), launch))
 }
 
 /// The message loop of the Android main thread.

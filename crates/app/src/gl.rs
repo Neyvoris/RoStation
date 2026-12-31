@@ -615,6 +615,16 @@ pub unsafe fn check_es3() -> (usize, alloc::vec::Vec<String>) {
     let got = [(0, 0), (0, 2), (1, 1)].map(|(l, z)| { to(l, z); read(3, 3) });
     want!("drawing into levels and layers", got, [K, R, G]);
 
+    crate::orbis::log("graphics step: ETC2");
+    {
+        // One block of a single colour: opaque alpha, red 255, nothing else but the smallest step of the table.
+        let t = new(TEX2D, false);
+        glTexStorage2D(TEX2D, 1, 0x9278, 4, 4);
+        glCompressedTexSubImage2D(TEX2D, 0, 0, 0, 4, 4, 0x9278, 16, [255u8, 0, 0, 0, 0, 0, 0, 0, 0xF8, 0, 0, 2, 0, 0, 0, 0].as_ptr().cast());
+        glFramebufferTexture2D(FB, 0x8CE0, TEX2D, t, 0);
+        want!("ETC2", read(2, 2), [255, 2, 2, 255]);
+    }
+
     crate::orbis::log("graphics step: several colour targets");
     let two = [new(TEX2D, false), new(TEX2D, false)];
     for t in two { glBindTexture(TEX2D, t); glTexStorage2D(TEX2D, 1, 0x8058, N, N) }

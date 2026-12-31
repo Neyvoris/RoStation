@@ -41,3 +41,5 @@ This copy differs from the upstream commit in `UPSTREAM_COMMIT` in three ways, a
 - `glClear` honours `GL_SCISSOR_TEST` (`EmitScissor`). Upstream cleared the whole target.
 - `glShaderSource` and `glCompileShader` work: `native/glsl_compiler.cpp` turns the text into GPU code, and `FillTable` passes its resources. Upstream accepted only shaders built on a PC.
 - `glGetActiveUniform` is added, `glCheckFramebufferStatus` and `glTexParameterfv` do what they say. Upstream had stubs.
+
+`third_party/etcdec/etcdec.h`: [etcdec](https://github.com/iOrange/etcdec) by Sergii Kudlai, unchanged, licence at the end of the file. Used for ETC2 textures.

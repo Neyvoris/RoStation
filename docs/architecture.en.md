@@ -27,7 +27,7 @@ There are no folders `audio`, `networking`, `filesystem` or `launcher` on purpos
 - There is no Java bytecode and there will be none: `third_party/android_java` answers the JNI calls, and not all of them.
 - The TLS segment, APS2 packed relocations, dependencies between several `.so` files.
 - The shader compiler (`native/glsl_compiler.cpp`: glslang, then Mesa's ACO from opengnm-psbc) only takes `#version 300 es`. It cannot do matrices and arrays between shaders, or vertex shaders without attributes; `glGetShaderInfoLog` then names the reason.
-- Vulkan, sound, ETC2 and ASTC.
+- Vulkan, sound and ASTC.
 
 ## System functions for Android code
 
