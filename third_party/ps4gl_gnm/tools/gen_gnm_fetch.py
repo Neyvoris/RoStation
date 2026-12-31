@@ -38,15 +38,16 @@ def main():
     # DRAW_INDEX_2 hangs the PS4 GPU, so indexed draws use DRAW_INDEX_AUTO and the fetch
     # shader reads the index itself: the index buffer V# is table entry n (right after the
     # attributes), the index replaces v0, and attributes are then loaded by it.
+    # RoStation: the address is made in v2. v1 holds the instance number and was overwritten here before.
     out.append('// Indexed: the index buffer V# is table entry n (after the attributes), index -> v0.')
     for bits in (16, 32):
         arrs = []
         with tempfile.TemporaryDirectory() as tmp:
             for n in range(1, 17):
                 lines = ['s_load_dwordx4 s[12:15], s[2:3], %d' % (4 * n),
-                         'v_lshlrev_b32 v1, %d, v0' % (1 if bits == 16 else 2),
+                         'v_lshlrev_b32 v2, %d, v0' % (1 if bits == 16 else 2),
                          's_waitcnt lgkmcnt(0)',
-                         '%s v0, v1, s[12:15], 0 offen' % ('buffer_load_ushort' if bits == 16 else 'buffer_load_dword'),
+                         '%s v0, v2, s[12:15], 0 offen' % ('buffer_load_ushort' if bits == 16 else 'buffer_load_dword'),
                          's_waitcnt vmcnt(0)']
                 for k in range(n):
                     lines.append('s_load_dwordx4 s[12:15], s[2:3], %d' % (4 * k))

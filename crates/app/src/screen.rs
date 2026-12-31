@@ -74,8 +74,8 @@ pub fn give(mut input: impl FnMut()) {
         if now - last < 5_000_000 { continue }
         let n = FRAMES.load(SeqCst);
         if now - t0 < 600_000_000 { log(&format!("screen: Roblox drew {} frames in {} ms", n - seen, (now - last) / 1000)) }
-        let mut r = [0 as core::ffi::c_char; 200];
-        unsafe { gl::ps4glReport(r.as_mut_ptr(), 200) }
+        let mut r = [0 as core::ffi::c_char; 400];
+        unsafe { gl::ps4glReport(r.as_mut_ptr(), 400) }
         let r = unsafe { core::ffi::CStr::from_ptr(r.as_ptr()) }.to_string_lossy();
         if now - t0 < 600_000_000 { log(&format!("screen: {r}; {}", crate::memory::memory_left())) }
         (last, seen) = (now, n);

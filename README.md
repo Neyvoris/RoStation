@@ -5,11 +5,11 @@
 An experimental Android compatibility layer for the PlayStation 4, written in Rust. It runs the unmodified
 official Android client of Roblox on the console itself: no PC, no streaming, no Linux.
 
-**Status (0.11.6, 2026-12-31).** On a PS4 Pro the client starts, signs in with a code from a phone, and shows its menu
+**Status (0.11.7, 2026-12-31).** On a PS4 Pro the client starts, signs in with a code from a phone, and shows its menu
 and game pages at up to 60 frames a second. The controller works. In 0.11.4 one game opened,
-with wrong textures, and another hung for lack of memory. In 0.11.5 games
-load without OpenGL errors, but textures stay at their smallest size. 0.11.6 tells Roblox how much it may store and adds
-sound; neither has been tried on the console yet.
+with wrong textures, and another hung for lack of memory. In 0.11.6 a game
+shows its world, but many models are torn into long triangles at 2 to 3 frames a second. 0.11.7 has a fix, not yet tried
+on the console. The sound port opens.
 Roblox closes the connection to a game after about a minute; see [the limit](docs/test-results.md#the-limit-roblox-ends-the-session). The sign-in is not kept between starts.
 
 This is not a product of Roblox or Sony. The client's protection and integrity checks are not bypassed.

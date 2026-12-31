@@ -76,6 +76,7 @@ gl! {
     fn glDrawBuffers(n: i32, b: *const u32);
     fn glReadBuffer(b: u32);
     fn glClearBufferfv(b: u32, i: i32, v: *const f32);
+    fn glDrawElementsInstanced(m: u32, n: i32, t: u32, i: *const c_void, k: i32);
     fn glDrawArraysInstanced(m: u32, f: i32, n: i32, k: i32);
     fn glBindBufferRange(t: u32, i: u32, b: u32, at: isize, n: isize);
     fn glGetUniformBlockIndex(p: u32, n: *const c_char) -> u32;
@@ -656,6 +657,17 @@ pub unsafe fn check_es3() -> (usize, alloc::vec::Vec<String>) {
         glBindBufferRange(0x8A11, 0, each, 0, 48);
         glDrawArraysInstanced(5, 0, 4, 3);
         want!("instances", [read(4, 9), read(12, 9), read(20, 9), read(28, 9)], [R, G, B, K]);
+        // The same with indices, as the client draws the parts of a game: 16 and 32 bits, not from the start.
+        for (name, kind, words) in [("instances with 16-bit indices", 0x1403, &[0x0000_FFFFu32, 0x0002_0001, 0x0000_0003][..]), ("instances with 32-bit indices", 0x1405, &[9, 0, 1, 2, 2, 1, 3][..])] {
+            glClear(0x4000);
+            let mut ib = 0;
+            glGenBuffers(1, &mut ib);
+            glBindBuffer(0x8893, ib);
+            glBufferData(0x8893, core::mem::size_of_val(words) as isize, words.as_ptr().cast(), STATIC);
+            if kind == 0x1403 { glDrawElementsInstanced(5, 4, kind, 2 as *const c_void, 3) } else { glDrawElementsInstanced(4, 6, kind, 4 as *const c_void, 3) }
+            want!(name, [read(4, 9), read(12, 9), read(20, 9), read(28, 9)], [R, G, B, K]);
+            glDeleteBuffers(1, &ib);
+        }
         glDeleteBuffers(2, [quad, each].as_ptr());
     });
 

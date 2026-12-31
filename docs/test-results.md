@@ -177,6 +177,18 @@
 - Roblox gets an answer to how much it may store: a limit of 4 GiB less what it uses, because the PS4 refuses `_fstatfs`. Before, it got an error or 0. That the small textures come from this is a guess.
 - Sound: the client's stereo stream at 48 kHz goes to the system's port. 20 of 20 test buffers were played in the emulator.
 
+## 0.11.6 on the PS4 Pro and 0.11.7, 31.12.2026
+
+0.11.6 on the console, one game (RIVALS):
+
+- The world is in a picture for the first time. The character, a wooden floor and all 2D parts are right. Many static models are torn into long triangles. 2 to 3 frames a second.
+- The sound port opened. No disk space errors any more. Some pictures became sharp, the game's logo did not.
+- Roblox's own disconnect came about 62 s after joining.
+
+Cause of the torn models: indexed draws read their indices in a small fetch shader, which made its address in register v1. The GPU keeps `gl_InstanceID` there, so every indexed draw with several instances got a wrong instance number. The older check drew instances without indices and did not see it.
+
+0.11.7: the address is made in v2, and two new checks draw instances with 16 and 32-bit indices. They need the GPU and were not run on the console yet. A frame that takes longer than 0.5 s is now waited for, before its data could be overwritten. Copies out of video memory use streaming reads.
+
 ## The limit: Roblox ends the session
 
 Seen with 0.11.4 on 31.12.2026, twice in the same place: the client joins, plays, and is disconnected about 61 s after joining, with

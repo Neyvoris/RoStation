@@ -18,6 +18,7 @@
 #include <orbis/GnmDriver.h>
 #include <orbis/SystemService.h>
 #include <iterator>
+#include <smmintrin.h>
 #include <map>
 #include <vector>
 #include <string>
@@ -219,6 +220,7 @@ static void BeginFrameCommands()
 	s_clearedBackThisFrame = false;
 }
 
+static struct { uint64_t wait, words, copied; uint32_t copies, draws, instanced; } s_perf;	// RoStation: для отчёта
 static void *s_screenDepth;								// буфер глубины экрана (FBO 0), Z32F
 
 // Суперсэмплинг: FBO 0 рисуется в буфер 3840x2160, а при показе сжимается до 1080p.
@@ -338,15 +340,21 @@ void ps4glSwapBuffers( void )
 	// внахлёст: пока видеокарта рисует этот кадр, процессор считает следующий —
 	// ждём показа только предыдущего (в очереди на показ не больше одного кадра)
 	if ( !s_noGpu ) s_flipsPending++;
+	const uint64_t waitFrom = sceKernelGetProcessTime();
+	int tries = 0;
 	while ( s_flipsPending > 1 )
 	{
 		OrbisKernelEvent ev;
 		int n = 0;
 		uint32_t timeout = 500000;
 		int rw = sceKernelWaitEqueue( s_flipQueue, &ev, 1, &n, &timeout );
-		if ( rw < 0 || n <= 0 ) { s_flipsPending = 0; break; }	// не дождались (зависание?) — не копим
+		// RoStation: кадр может рисоваться дольше полусекунды. Не дождавшись, мы переписали бы его данные.
+		if ( ( rw < 0 || n <= 0 ) && ++tries < 10 ) continue;
+		if ( rw < 0 || n <= 0 ) { ps4glLog( "ps4gl: a frame was not shown within 5 s" ); s_flipsPending = 0; break; }
 		s_flipsPending--;
 	}
+	s_perf.wait += sceKernelGetProcessTime() - waitFrom;
+	s_perf.words += (uint64_t)( s_cmd - s_dcb[s_back] );
 	s_frame++;
 	s_frameNo = s_frame;
 	if ( s_frame % 64 == 0 ) TexCount();
@@ -369,10 +377,22 @@ struct Buffer { void *data; size_t size; int usedFrame; };
 static Buffer s_buffers[65536];
 static Buffer *FindBuffer( GLuint name ) { return name && name < 65536 ? &s_buffers[name] : NULL; }
 
+// RoStation: видеопамять не кэшируется, обычное чтение из неё — порядка 100 МБ/с. movntdqa читает строками по 64 байта.
+__attribute__(( target( "sse4.1" ) )) static void CopyFromVideo( void *to, const void *from, size_t n )
+{
+	__m128i *d = (__m128i *)to, *s = (__m128i *)from;		// обе области выровнены на 256
+	for ( ; n >= 64; n -= 64, d += 4, s += 4 )
+	{
+		const __m128i a = _mm_stream_load_si128( s ), b = _mm_stream_load_si128( s + 1 ), c = _mm_stream_load_si128( s + 2 ), e = _mm_stream_load_si128( s + 3 );
+		_mm_stream_si128( d, a ); _mm_stream_si128( d + 1, b ); _mm_stream_si128( d + 2, c ); _mm_stream_si128( d + 3, e );
+	}
+	_mm_sfence();
+	memcpy( d, s, n );
+}
 static void BufferRealloc( Buffer *b, size_t size, bool keepData )
 {
 	void *nd = GpuAlloc( size ? size : 4, 256 );
-	if ( keepData && b->data && nd ) memcpy( nd, b->data, size < b->size ? size : b->size );
+	if ( keepData && b->data && nd ) { const size_t n = size < b->size ? size : b->size; CopyFromVideo( nd, b->data, n ); s_perf.copied += n; s_perf.copies++; }
 	if ( b->data ) GpuFreeLater( b->data, b->size );
 	b->data = nd;
 	b->size = size;
@@ -1750,6 +1770,7 @@ static void DrawCommon( GLenum mode, GLsizei count, bool indexed, GLenum itype, 
 	SetRegs( 0x76, 0x2C00, 0x2C08, psr, 4 );
 	SetRegs( 0x76, 0x2C00, 0x2C0C, psud, 16 );
 	// рисуем
+	s_perf.draws++; if ( instances > 1 ) s_perf.instanced++;
 	Uc( 0xC242, PrimType( mode ) );								// VGT_PRIMITIVE_TYPE
 	Ctx( 0xA100, 0xFFFFFFFFu ); Ctx( 0xA101, 0 );				// VGT_MAX/MIN_VTX_INDX
 	Ctx( 0xA2A8, 1 );											// VGT_INSTANCE_STEP_RATE_0: шейдер берёт номер копии из v1 = номер / шаг
@@ -2047,6 +2068,10 @@ extern "C" void ps4glReport( char *out, int cap )
 	// текстуры по большей стороне: до 64, до 256, до 1024, больше. Список меняет только поток рисования, поэтому числа — из него
 	snprintf( out, cap, "%d shaders compiled in %llu ms, %d from disk; textures up to 64: %d, 256: %d, 1024: %d, larger: %d; video memory %llu MiB", s_shaderStat.built, (unsigned long long)s_shaderStat.us / 1000, s_shaderStat.cached,
 	          s_texStat[0], s_texStat[1], s_texStat[2], s_texStat[3], (unsigned long long)( s_gpuUsed >> 20 ) );
+	const size_t at = strlen( out );
+	if ( at < (size_t)cap ) snprintf( out + at, cap - at, "; %u draws, %u instanced, %llu K command words, waited %llu ms, copied %u buffers, %llu MiB", s_perf.draws, s_perf.instanced,
+	          (unsigned long long)s_perf.words >> 10, (unsigned long long)s_perf.wait / 1000, s_perf.copies, (unsigned long long)s_perf.copied >> 20 );
+	s_perf = {};
 	s_shaderStat = {};
 }
 
