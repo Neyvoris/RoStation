@@ -15,34 +15,38 @@ type P = *mut c_void;
 type S = *const c_char;
 extern "C" {
     fn __error() -> *mut c_int;
-    #[link_name = "socket"] fn k_socket(d: c_int, t: c_int, p: c_int) -> c_int;
-    #[link_name = "socketpair"] fn k_socketpair(d: c_int, t: c_int, p: c_int, o: *mut c_int) -> c_int;
-    #[link_name = "bind"] fn k_bind(s: c_int, a: *const Addr, n: u32) -> c_int;
-    #[link_name = "connect"] fn k_connect(s: c_int, a: *const Addr, n: u32) -> c_int;
-    #[link_name = "listen"] fn k_listen(s: c_int, n: c_int) -> c_int;
-    #[link_name = "accept"] fn k_accept(s: c_int, a: *mut Addr, n: *mut u32) -> c_int;
-    #[link_name = "shutdown"] fn k_shutdown(s: c_int, how: c_int) -> c_int;
-    #[link_name = "getsockname"] fn k_getsockname(s: c_int, a: *mut Addr, n: *mut u32) -> c_int;
-    #[link_name = "getpeername"] fn k_getpeername(s: c_int, a: *mut Addr, n: *mut u32) -> c_int;
-    #[link_name = "getsockopt"] fn k_getsockopt(s: c_int, l: c_int, o: c_int, v: P, n: *mut u32) -> c_int;
-    #[link_name = "setsockopt"] fn k_setsockopt(s: c_int, l: c_int, o: c_int, v: *const c_void, n: u32) -> c_int;
-    #[link_name = "sendto"] fn k_sendto(s: c_int, p: *const c_void, n: usize, f: c_int, a: *const Addr, l: u32) -> isize;
-    #[link_name = "recvfrom"] fn k_recvfrom(s: c_int, p: P, n: usize, f: c_int, a: *mut Addr, l: *mut u32) -> isize;
-    #[link_name = "sendmsg"] fn k_sendmsg(s: c_int, m: *const Msg, f: c_int) -> isize;
-    #[link_name = "recvmsg"] fn k_recvmsg(s: c_int, m: *mut Msg, f: c_int) -> isize;
-    #[link_name = "poll"] fn k_poll(f: *mut PollFd, n: u32, ms: c_int) -> c_int;
-    #[link_name = "select"] fn k_select(n: c_int, r: *mut u64, w: *mut u64, e: *mut u64, t: *mut [c_long; 2]) -> c_int;
-    #[link_name = "ioctl"] fn k_ioctl(f: c_int, cmd: u64, p: P) -> c_int;
     #[link_name = "pipe"] fn k_pipe(f: *mut c_int) -> c_int;
     fn sceKernelRead(fd: c_int, p: P, n: usize) -> isize;
     fn sceKernelWrite(fd: c_int, p: *const c_void, n: usize) -> isize;
     fn sceKernelClose(fd: c_int) -> c_int;
-    fn sceNetInit() -> c_int;
-    fn sceNetPoolCreate(n: S, size: c_int, f: c_int) -> c_int;
-    fn sceNetPoolDestroy(p: c_int) -> c_int;
-    fn sceNetResolverCreate(n: S, pool: c_int, f: c_int) -> c_int;
-    fn sceNetResolverDestroy(r: c_int) -> c_int;
-    fn sceNetResolverStartNtoa(r: c_int, host: S, a: *mut [u8; 4], timeout: c_int, retry: c_int, f: c_int) -> c_int;
+}
+crate::late::late! { Kernel;
+    "socket" fn k_socket(d: c_int, t: c_int, p: c_int) -> c_int;
+    "socketpair" fn k_socketpair(d: c_int, t: c_int, p: c_int, o: *mut c_int) -> c_int;
+    "bind" fn k_bind(s: c_int, a: *const Addr, n: u32) -> c_int;
+    "connect" fn k_connect(s: c_int, a: *const Addr, n: u32) -> c_int;
+    "listen" fn k_listen(s: c_int, n: c_int) -> c_int;
+    "accept" fn k_accept(s: c_int, a: *mut Addr, n: *mut u32) -> c_int;
+    "shutdown" fn k_shutdown(s: c_int, how: c_int) -> c_int;
+    "getsockname" fn k_getsockname(s: c_int, a: *mut Addr, n: *mut u32) -> c_int;
+    "getpeername" fn k_getpeername(s: c_int, a: *mut Addr, n: *mut u32) -> c_int;
+    "getsockopt" fn k_getsockopt(s: c_int, l: c_int, o: c_int, v: P, n: *mut u32) -> c_int;
+    "setsockopt" fn k_setsockopt(s: c_int, l: c_int, o: c_int, v: *const c_void, n: u32) -> c_int;
+    "sendto" fn k_sendto(s: c_int, p: *const c_void, n: usize, f: c_int, a: *const Addr, l: u32) -> isize;
+    "recvfrom" fn k_recvfrom(s: c_int, p: P, n: usize, f: c_int, a: *mut Addr, l: *mut u32) -> isize;
+    "sendmsg" fn k_sendmsg(s: c_int, m: *const Msg, f: c_int) -> isize;
+    "recvmsg" fn k_recvmsg(s: c_int, m: *mut Msg, f: c_int) -> isize;
+    "poll" fn k_poll(f: *mut PollFd, n: u32, ms: c_int) -> c_int;
+    "select" fn k_select(n: c_int, r: *mut u64, w: *mut u64, e: *mut u64, t: *mut [c_long; 2]) -> c_int;
+    "ioctl" fn k_ioctl(f: c_int, cmd: u64, p: P) -> c_int;
+}
+crate::late::late! { Net;
+    "sceNetInit" fn sceNetInit() -> c_int;
+    "sceNetPoolCreate" fn sceNetPoolCreate(n: S, size: c_int, f: c_int) -> c_int;
+    "sceNetPoolDestroy" fn sceNetPoolDestroy(p: c_int) -> c_int;
+    "sceNetResolverCreate" fn sceNetResolverCreate(n: S, pool: c_int, f: c_int) -> c_int;
+    "sceNetResolverDestroy" fn sceNetResolverDestroy(r: c_int) -> c_int;
+    "sceNetResolverStartNtoa" fn sceNetResolverStartNtoa(r: c_int, host: S, a: *mut [u8; 4], timeout: c_int, retry: c_int, f: c_int) -> c_int;
 }
 
 /// A value behind a short lock.

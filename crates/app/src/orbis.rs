@@ -1,4 +1,5 @@
 //! Thin bindings to the PS4 system libraries, as declared by the OpenOrbis headers.
+#![allow(clashing_extern_declarations)]
 use alloc::{ffi::CString, format, string::String};
 use core::{ffi::{c_char, c_int, c_void}, ptr};
 

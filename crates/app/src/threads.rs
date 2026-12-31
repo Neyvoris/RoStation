@@ -68,6 +68,9 @@ pub fn android_error(e: c_int) -> c_int {
 }
 /// Result of a `sce` call (0x8002_00nn on failure) as an Android error number, 0 for success.
 pub fn code(r: c_int) -> c_int { if r >= 0 { 0 } else { android_error(r & 0xff) } }
+/// errno of a function the console does not have (PS4 number, translated by the caller).
+#[cfg(not(feature = "no-gpu-selftest"))]
+pub fn absent() { unsafe { *__error() = 78 } }
 /// Sets errno and returns -1. PS4 and Android code share the variable, so passed-on functions that
 /// only report EDOM, EINVAL, ENOMEM or ERANGE need no translation.
 pub fn fail(e: c_int) -> c_int { unsafe { *__error() = e } -1 }

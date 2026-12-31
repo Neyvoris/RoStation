@@ -51,5 +51,5 @@ pub fn start_newest(skip: bool) -> String {
     format!("{name} not started, LoadExec {r:#x}")
 }
 
-/// The running version works.
-pub fn confirm() { orbis::remove_file(TRYING) }
+/// The running version works. An older one that runs instead of it says nothing about it.
+pub fn confirm() { if read(TRYING) == number(env!("CARGO_PKG_VERSION")) { orbis::remove_file(TRYING) } }

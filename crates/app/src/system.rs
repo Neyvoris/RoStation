@@ -11,8 +11,6 @@ use core::{ffi::{c_char, c_int, c_long, c_void, CStr}, ptr, sync::atomic::{Atomi
 type P = *mut c_void;
 type S = *const c_char;
 extern "C" {
-    fn getpid() -> c_int;
-    fn getppid() -> c_int;
     fn scePthreadSelf() -> P;
     fn scePthreadGetthreadid() -> c_int;
     #[link_name = "abort"] fn c_abort() -> !;
@@ -21,6 +19,10 @@ extern "C" {
     fn sceKernelRead(fd: c_int, p: P, n: usize) -> isize;
     fn rs_android_assert(c: S, t: S, f: S, ...);
     fn rs_syslog(p: c_int, f: S, ...);
+}
+crate::late::late! { Kernel;
+    "getpid" fn getpid() -> c_int;
+    "getppid" fn getppid() -> c_int;
 }
 unsafe fn text(s: S) -> String { if s.is_null() { "(null)".into() } else { CStr::from_ptr(s).to_string_lossy().into_owned() } }
 

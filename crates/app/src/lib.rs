@@ -7,6 +7,8 @@ extern crate alloc;
 mod bionic;
 mod files;
 mod gl;
+#[cfg_attr(feature = "no-gpu-selftest", allow(dead_code))]
+mod late;
 mod memory;
 mod net;
 mod orbis;
@@ -154,8 +156,9 @@ fn client_test() -> Result<String, String> {
     log(&format!("memory: {tests} checks passed"));
     let tests = files::selftest().map_err(|n| format!("file check failed: {n}"))?;
     log(&format!("files: {tests} checks passed"));
-    let tests = net::selftest().map_err(|n| format!("network check failed: {n}"))?;
-    log(&format!("network: {tests} checks passed; {}", net::dns_test()));
+    // The console may lack some of the network functions. That is worth knowing, not worth stopping for.
+    match net::selftest() { Ok(n) => log(&format!("network: {n} checks passed")), Err(e) => log(&format!("network check failed: {e}")) }
+    log(&format!("network: {}", net::dns_test()));
     let tests = text::selftest().map_err(|n| format!("text check failed: {n}"))? + system::selftest().map_err(|n| format!("system check failed: {n}"))?;
     log(&format!("text and system: {tests} checks passed"));
     log("client library: reading");
