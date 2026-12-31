@@ -70,8 +70,10 @@ pub fn report_last() {
 /// A line of text without the heap: the crash may have happened inside it.
 struct Line { b: [u8; 1024], n: usize }
 impl Write for Line { fn write_str(&mut self, s: &str) -> core::fmt::Result { for c in s.bytes() { if self.n < 1024 { self.b[self.n] = c; self.n += 1 } } Ok(()) } }
+/// SA_SIGINFO and SA_RESTART: a waiting call goes on afterwards.
+pub fn handle(s: c_int, f: usize) -> c_int { unsafe { k_sigaction(s, &Action { handler: f, flags: 0x42, mask: [0; 4] }, ptr::null_mut()) } }
 /// Offset inside the client library.
-fn inside(a: usize) -> Option<usize> { let o = a.wrapping_sub(LIBRARY[0].load(Relaxed)); (o < LIBRARY[1].load(Relaxed)).then_some(o) }
+pub fn inside(a: usize) -> Option<usize> { let o = a.wrapping_sub(LIBRARY[0].load(Relaxed)); (o < LIBRARY[1].load(Relaxed)).then_some(o) }
 
 /// The registers are a FreeBSD `mcontext`, 64 bytes into the context on the PS4.
 unsafe extern "C" fn fault(s: c_int, info: *const u8, context: *const u64) {
@@ -135,6 +137,7 @@ unsafe fn work() -> Result<(), String> {
         // SA_SIGINFO and SA_NODEFER.
         if k_sigaction(s, &Action { handler: fault as *const () as usize, flags: 0x50, mask: [0; 4] }, ptr::null_mut()) < 0 { log(&format!("signal {s} cannot be caught")) }
     }
+    if !crate::profile::works(scePthreadSelf() as usize) { log("profile: no samples of threads here") }
     let fd = sceKernelOpen(PROGRESS.as_ptr(), 0x601, 0o777);
     let t = orbis::now_us();
     for (i, f) in list.iter().enumerate() {

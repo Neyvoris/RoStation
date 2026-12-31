@@ -55,7 +55,9 @@ unsafe impl<T> Sync for Locked<T> {}
 impl<T> Locked<T> {
     pub const fn new(v: T) -> Self { Self { busy: AtomicBool::new(false), v: UnsafeCell::new(v) } }
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        while self.busy.swap(true, Acquire) { orbis::sleep_us(10) }
+        // Held for a moment only, and the shortest sleep of the system is longer than that.
+        let mut tries = 0;
+        while self.busy.swap(true, Acquire) { tries += 1; if tries < 200 { core::hint::spin_loop() } else { orbis::sleep_us(10) } }
         let r = f(unsafe { &mut *self.v.get() });
         self.busy.store(false, Release);
         r

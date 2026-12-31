@@ -74,6 +74,8 @@ pub fn give(mut input: impl FnMut()) {
         let now = orbis::now_us();
         if pictures < 6 && FRAMES.load(SeqCst) > 2 && now - t0 > [3, 8, 15, 30, 60, 120][pictures] * 1_000_000 { pictures += 1; WANTED.store(pictures as u32, SeqCst) }
         let g = GAME.load(SeqCst);
+        // Two minutes of a game are enough to see where the time goes.
+        if g != 0 && now as i64 - (g as i64) < 120_000_000 { crate::profile::sample(&crate::threads::HOT) }
         if g != game { (game, taken) = (g, 0) }
         if game != 0 && taken < 6 && now as i64 - game as i64 > [6, 10, 15, 22, 35, 60][taken] * 1_000_000 { taken += 1; WANTED.store(6 + number % 12 + 1, SeqCst); number += 1 }
         if now - last < 5_000_000 { continue }
@@ -82,6 +84,7 @@ pub fn give(mut input: impl FnMut()) {
         let d = DRAWER.load(SeqCst);
         if now - t0 < 600_000_000 { log(&format!("screen: processor time {} ms in the thread that draws; {}", d.saturating_sub(drawer) / 1000, crate::threads::busiest())) }
         drawer = d;
+        if let Some(p) = crate::profile::report() { log(&format!("profile: {p}")) }
         let mut r = [0 as core::ffi::c_char; 400];
         unsafe { gl::ps4glReport(r.as_mut_ptr(), 400) }
         let r = unsafe { core::ffi::CStr::from_ptr(r.as_ptr()) }.to_string_lossy();

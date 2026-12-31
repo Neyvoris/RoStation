@@ -137,13 +137,14 @@ extern "C" fn dlclose(_h: P) -> c_int { 0 }
 extern "C" fn dlerror() -> usize { DL_ERROR.swap(0, Relaxed) }
 
 // Futexes: places to wait, chosen by address. A waker wakes the whole place, and callers check again.
-#[repr(C, align(8))] struct Place { m: [u32; 10], c: [u32; 12] }
-struct Places([core::cell::UnsafeCell<Place>; 64]);
+/// `waiting` holds the addresses waited for, and only the owner of `m` touches it.
+#[repr(C, align(8))] struct Place { m: [u32; 10], c: [u32; 12], waiting: Vec<usize> }
+struct Places([core::cell::UnsafeCell<Place>; 1024]);
 unsafe impl Sync for Places {}
-static PLACES: Places = Places([const { core::cell::UnsafeCell::new(Place { m: [0; 10], c: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }) }; 64]);
-static WAITERS: Locked<Vec<usize>> = Locked::new(Vec::new());
+static PLACES: Places = Places([const { core::cell::UnsafeCell::new(Place { m: [0; 10], c: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], waiting: Vec::new() }) }; 1024]);
 unsafe fn futex(a: *const AtomicU32, op: c_int, v: u32, t: *const [c_long; 2]) -> c_long {
-    let p = PLACES.0[(a as usize >> 2).wrapping_mul(0x9e37_79b9) >> 7 & 63].get();
+    let p = PLACES.0[(a as usize >> 2).wrapping_mul(0x9e37_79b9) >> 7 & 1023].get();
+    let waiting = &raw mut (*p).waiting;
     let (m, c): (P, P) = ((&raw mut (*p).m).cast(), (&raw mut (*p).c).cast());
     match op & 0x7f {
         0 | 9 => {
@@ -161,9 +162,9 @@ unsafe fn futex(a: *const AtomicU32, op: c_int, v: u32, t: *const [c_long; 2]) -
             }
             threads::mutex_lock(m);
             let e = if (*a).load(SeqCst) != v { 11 } else {
-                WAITERS.with(|w| w.push(a as usize));
+                (*waiting).push(a as usize);
                 let e = if t.is_null() { threads::cond_wait(c, m) } else { threads::cond_timedwait(c, m, &until) };
-                WAITERS.with(|w| if let Some(i) = w.iter().position(|x| *x == a as usize) { w.swap_remove(i); });
+                if let Some(i) = (*waiting).iter().position(|x| *x == a as usize) { (*waiting).swap_remove(i); }
                 e
             };
             threads::mutex_unlock(m);
@@ -171,7 +172,7 @@ unsafe fn futex(a: *const AtomicU32, op: c_int, v: u32, t: *const [c_long; 2]) -
         }
         1 | 10 => {
             threads::mutex_lock(m);
-            let n = WAITERS.with(|w| w.iter().filter(|x| **x == a as usize).count());
+            let n = (*waiting).iter().filter(|x| **x == a as usize).count();
             if n > 0 { threads::cond_broadcast(c); }
             threads::mutex_unlock(m);
             n.min(v as usize) as c_long

@@ -212,6 +212,14 @@ Cause of the torn models: indexed draws read their indices in a small fetch shad
 - New checks: a mapping that gets write access later; two mappings that outlive their file number, with and without a second number; 64 MiB written through a mapping with the file closed at once, read back after `msync` and after `rename` and `munmap`. All pass in the emulator. The 64 MiB check runs once per version.
 - The log lists the busiest threads and how long they waited, every 5 s.
 
+## 0.11.9 on the PS4 Pro and 0.12.0, 31.12.2026
+
+0.11.9 on the console: 4 checks of mapped files and 23 of graphics passed. The cause of the empty cache is confirmed: `dup` is refused with error 1 and `F_DUPFD` with 22, so the client's own number is kept open. `UniversalApp_cache` has data for the first time (64,477,271 bytes, 16 of 16 places). Whether the client accepts it at its next start was not seen yet.
+
+In a RIVALS match 23 to 40 frames a second. One worker thread of the client was busy for 71 to 83 % of the time, the other workers mostly waited, the drawing thread was busy for 27 to 44 % and did not wait for the GPU.
+
+0.12.0: samples the two busiest workers during a game with a signal and logs whether they were inside the client, RoStation or the system. Waiting on a futex no longer goes through one lock for all threads. Checked in the emulator.
+
 ## The limit: Roblox ends the session
 
 Seen with 0.11.4 on 31.12.2026, twice in the same place: the client joins, plays, and is disconnected about 61 s after joining, with

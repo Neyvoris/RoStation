@@ -39,6 +39,11 @@ const EEXIST: c_int = 17;
 const ENODEV: c_int = 19;
 const EINVAL: c_int = 22;
 
+/// Bounds of the mapping that holds `a`.
+pub fn region_of(a: usize) -> (usize, usize) {
+    let mut r: Region = unsafe { core::mem::zeroed() };
+    if unsafe { sceKernelVirtualQuery(a, 0, &mut r, core::mem::size_of::<Region>()) } < 0 { (0, 0) } else { (r.start, r.end) }
+}
 struct Lock;
 static BUSY: AtomicBool = AtomicBool::new(false);
 fn lock() -> Lock { while BUSY.swap(true, Acquire) { orbis::sleep_us(20) } Lock }

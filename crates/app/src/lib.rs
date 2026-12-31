@@ -9,6 +9,7 @@ mod bionic;
 mod client;
 mod files;
 mod pad;
+mod profile;
 mod gl;
 #[cfg_attr(feature = "no-gpu-selftest", allow(dead_code))]
 mod late;

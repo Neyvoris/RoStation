@@ -143,17 +143,21 @@ fn paused(from: u64) {
     if from == 0 { return }
     if let Some(u) = own_use(unsafe { scePthreadSelf() } as usize) { u.waited.fetch_add((crate::orbis::now_us() - from) as usize, Relaxed); }
 }
+/// The two busiest worker threads of the client, for `profile`. They live as long as the client.
+pub static HOT: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 /// The busiest threads since the last call: processor time and time in waits, in ms.
 pub fn busiest() -> String {
-    let mut all: alloc::vec::Vec<(usize, usize, String)> = USES.iter().filter(|u| u.id.load(Relaxed) != 0).map(|u| {
+    let mut all: alloc::vec::Vec<(usize, usize, String, usize)> = USES.iter().filter(|u| u.id.load(Relaxed) != 0).map(|u| {
         let (cpu, wait) = (u.cpu.load(Relaxed), u.waited.load(Relaxed));
         let name: alloc::vec::Vec<u8> = u.name.iter().flat_map(|n| n.load(Relaxed).to_le_bytes()).take_while(|b| *b != 0).collect();
-        (cpu.saturating_sub(u.seen.swap(cpu, Relaxed)), wait.saturating_sub(u.seen_wait.swap(wait, Relaxed)), String::from_utf8_lossy(&name).into_owned())
+        (cpu.saturating_sub(u.seen.swap(cpu, Relaxed)), wait.saturating_sub(u.seen_wait.swap(wait, Relaxed)), String::from_utf8_lossy(&name).into_owned(), u.id.load(Relaxed))
     }).collect();
     let (count, total) = (all.len(), all.iter().map(|a| a.0).sum::<usize>());
     all.sort_by(|a, b| b.0.cmp(&a.0));
     let mut s = format!("{count} threads used {} ms:", total / 1000);
-    for (c, w, n) in all.iter().take(10).filter(|a| a.0 > 20_000) { s += &format!(" [{n}] {}, waited {};", c / 1000, w / 1000) }
+    let mut hot = all.iter().filter(|a| a.0 > 1_000_000 && a.2.contains("Worker")).map(|a| a.3);
+    for h in &HOT { h.store(hot.next().unwrap_or(0), Relaxed) }
+    for (c, w, n, _) in all.iter().take(10).filter(|a| a.0 > 20_000) { s += &format!(" [{n}] {}, waited {};", c / 1000, w / 1000) }
     s
 }
 
@@ -374,6 +378,16 @@ pub fn selftest() -> Result<usize, String> {
         let a: P = a.as_mut_ptr().cast();
         let here = &raw const n as usize;
         want!("the report of busy threads", { let from = crate::orbis::now_us(); while crate::orbis::now_us() - from < 40_000 {} setname(scePthreadSelf(), c"checking".as_ptr()); pausing(); let s = busiest(); crate::orbis::log(&s); s.contains("[checking]") });
+        want!("where a thread is", {
+            static GO: AtomicU32 = AtomicU32::new(1);
+            extern "C" fn spin(_: *mut u8) -> *mut u8 { while GO.load(Relaxed) != 0 { core::hint::spin_loop() } ptr::null_mut() }
+            let mut t: P = ptr::null_mut();
+            let made = create(&mut t, ptr::null_mut(), spin as *const () as P, ptr::null_mut()) == 0;
+            let seen = made && crate::profile::works(t as usize);
+            GO.store(0, Relaxed);
+            if made { join(t, ptr::null_mut()); }
+            seen
+        });
         want!("pthread_getattr_np", getattr_np(scePthreadSelf(), a) == 0 && attr_getstack(a, &mut low, &mut n) == 0 && (low as usize..low as usize + n).contains(&here));
         attr_destroy(a);
     }
