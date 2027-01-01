@@ -5,10 +5,14 @@
 An experimental Android compatibility layer for the PlayStation 4, written in Rust. It runs the unmodified
 official Android client of Roblox on the console itself: no PC, no streaming, no Linux.
 
+> **In development.** Roblox starts and the sign-in works. The main problem now: about one minute after joining a game,
+> Roblox ends the session with a message about missing or corrupted files. The files are complete; the exact cause is not
+> established yet. Most likely Roblox does not accept this environment.
+
 **Status (0.12.2, 2026-12-31).** On a PS4 Pro the client starts, signs in with a code from a phone, and shows its menu
 and game pages at up to 60 frames a second. The controller and the sound work. A game (tried: RIVALS on 0.11.9) can be played
 with whole models and sharp pictures at 23 to 40 frames a second, slower while it loads. The client's patch cache is kept.
-Roblox closes the connection to a game after about a minute; see [the limit](docs/test-results.md#the-limit-roblox-ends-the-session). The sign-in is not kept between starts.
+Roblox closes the connection to a game after about a minute; see [the limit](docs/test-results.md#the-limit-roblox-ends-the-session). Since 0.12.2 the sign-in is kept between starts (checked in the emulator, not confirmed on the console yet).
 
 This is not a product of Roblox or Sony. The client's protection and integrity checks are not bypassed.
 
